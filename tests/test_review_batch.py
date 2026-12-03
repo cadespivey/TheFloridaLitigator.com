@@ -273,7 +273,7 @@ def test_existing_sequential_run_switches_at_a_completed_reply(tmp_path, monkeyp
     assert len(after) == len(before) + 4
 
 
-@pytest.mark.parametrize('changed', [False, True])
+@pytest.mark.parametrize('changed', [None, 'source', 'protocol'])
 def test_answers_buffer_during_collection_and_match_completed_evidence(tmp_path, monkeypatch, changed):
     from flwu import update
     from tests.test_opinion_discovery import Server
@@ -304,7 +304,9 @@ def test_answers_buffer_during_collection_and_match_completed_evidence(tmp_path,
     with h.database(db) as conn:
         update.run(conn, registry, 'early', run, start=config['start'], end=config['end'],
                    fetch=server, early_review=True)
-        if changed:
+        if changed == 'protocol':
+            w.set_review_protocol(run, 1, 'Fixture changes the review policy after intake.')
+        if changed == 'source':
             def replacement(url):
                 meta, raw = server(url)
                 return meta, pdf_bytes('Substituted opinion.') if raw and raw.startswith(b'%PDF-') else raw
@@ -320,3 +322,15 @@ def test_answers_buffer_during_collection_and_match_completed_evidence(tmp_path,
             decision, = saved.values()
             assert 'opinion_text_path' in decision['task']['inputs']
             assert decision['receipt']['summary'] == 'Commercial outcome.'
+
+
+def test_early_inbox_drains_when_every_card_needs_sequential_evidence(tmp_path, monkeypatch):
+    run, db = review(tmp_path, 2)
+    config = w.load(run)
+    from flwu import compact_review
+    monkeypatch.setattr(compact_review, 'MAX_EVIDENCE_CHARACTERS', 1)
+    with h.database(db) as conn:
+        batches.stage_acquired_opinions(conn, config, gate.load_registry(run/'expanded-registry.json'))
+    with batches._inbox(run) as local:
+        assert dict(local.execute('SELECT state,count(*) FROM cards GROUP BY state')) == {'sequential': 2}
+        assert batches._state(local, config)['phase'] == 'review_batch_drained'

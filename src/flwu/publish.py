@@ -26,7 +26,7 @@ def publish_workflow_config(branch='main'):
                'pull_request': {'paths': ['website/updates/**', 'website/county-directories/**', 'website/court-directories/**', 'src/flwu/**', 'tests/**', 'pyproject.toml', '.github/workflows/pages.yml', 'scripts/test_pages.py']},
                'workflow_dispatch': {}},
         'permissions': {'contents': 'read'},
-        'concurrency': {'group': 'pages-${{ github.ref }}', 'cancel-in-progress': False},
+        'concurrency': {'group': 'pages-${{ github.ref }}', 'cancel-in-progress': "${{ github.event_name == 'pull_request' }}"},
         'jobs': {
             'build': {'runs-on': 'ubuntu-latest', 'steps': [
                 dict(NODE_RUNTIME_PREFLIGHT),

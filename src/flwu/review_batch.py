@@ -318,13 +318,18 @@ def stage_acquired_opinions(conn, config, registry):
                 tasks.append(w.opinion_packet(config, item))
         if not tasks:
             return
+        basis = dict(during_acquisition=True, protocol=w.review_protocol(conn, config))
         with inbox:
             inbox.execute('BEGIN IMMEDIATE')
             inbox.execute('INSERT INTO session VALUES (1,?,?,?,?,NULL)',
-                          (_binding(config), h.canonical({'during_acquisition': True}), DEFAULT_SIZE, 0))
+                          (_binding(config), h.canonical(basis), DEFAULT_SIZE, 0))
             _queue_opinions(inbox, tasks)
             _progress(inbox)
-        _prefetch(inbox, conn, config, _session(inbox, config))
+        session = _session(inbox, config)
+        while not inbox.execute('SELECT 1 FROM batches LIMIT 1').fetchone():
+            if not inbox.execute("SELECT 1 FROM cards WHERE state='queued' LIMIT 1").fetchone():
+                return
+            _prefetch(inbox, conn, config, session)
         progress('opinion_cards_ready', command=w.command(config, 'workflow', 'review-batch', '--run-dir', run))
 
 
@@ -346,7 +351,8 @@ def _bind_acquired_opinions(inbox, conn, config):
             early = json.loads(row['task'])
             positions[early['identity']] = (row['position'], early['inputs'])
         matches = []
-        if w.available_reviews(queue):
+        early_protocol = json.loads(_session(inbox, config)['basis']).get('protocol')
+        if early_protocol == basis['evidence'][-1] and w.available_reviews(queue):
             for task in w.tasks(conn, config, queue):
                 if task['kind'] != 'opinion_review' or task['identity'] not in positions:
                     continue
@@ -468,7 +474,7 @@ def _state(inbox, config):
         return dict(state, phase='opinion_review', review_mode='inline_batch',
                     task_handle=batch['handle'], cards=cards, command=_submit_command(config, batch['handle']),
                     submission_format='Send a JSON object mapping each decided card handle to its completed answer on stdin.')
-    if waiting or state['pending_acceptance'] or counts.get('queued'):
+    if state['pending_acceptance'] or counts.get('queued'):
         return dict(state, phase='review_batch_pending', command=resume)
     if counts.get('rejected'):
         return dict(state, phase='review_batch_issues')
