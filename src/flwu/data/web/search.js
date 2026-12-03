@@ -123,6 +123,61 @@ function opinionDisplayLines(text){
     return [line];
   });
 }
+// These two pairs have identical published accounts. The court posted Eutsey
+// twice with identical opinion text, and one Safepoint PDF under both dockets.
+// Scope the correction to the reviewed issue. Withdrawals remain separate.
+function issueItems(issue, section) {
+  const items = issue.sections[section].items;
+  if (issue.id !== 'update-c5499b2f40c6174a2b08' || section !== 'case_law') return items;
+  const duplicates = new Set(['candidate-117f81ea1178482a86bc3f7d', 'candidate-9c5a5ddbbf418ff14c9dd8a6']);
+  return items.filter(item => !duplicates.has(item.id));
+}
+
+function readerSource(ref, title) {
+  // Preview evidence links are relative to the built site.
+  if (!/^https?:\/\//i.test(ref.url)) return {url:ref.url, label:title};
+  const url = new URL(ref.url);
+  if (url.hostname === 'flcourts-media.flcourts.gov') {
+    const court = url.searchParams.get('siteaccess');
+    const type = url.searchParams.get('searchtype');
+    if (/^\/_search(?:\/opinions)?\/?$/.test(url.pathname)) {
+      if (type === 'ao' && court === 'supreme2') {
+        return {url:'https://supremecourt.flcourts.gov/Practice-Procedures/Administrative-Orders',
+          label:'Florida Supreme Court administrative orders'};
+      }
+      if (type === 'opinions' && (court === 'supreme2' || /^[1-6]dca$/.test(court))) {
+        let docket;
+        try { docket = JSON.parse(ref.quote)?.case_number; } catch { /* Older excerpts can be plain text. */ }
+        const host = court === 'supreme2' ? 'supremecourt' : court;
+        const districts = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'];
+        const courtName = court === 'supreme2' ? 'Florida Supreme Court' : districts[Number(court[0])-1] + ' District Court of Appeal';
+        const query = new URLSearchParams({searchtype:'opinions'});
+        if (typeof docket === 'string' && docket.trim()) query.set('query', docket.trim());
+        return {url:'https://' + host + '.flcourts.gov/search/?' + query,
+          label:courtName + ' opinion listings' + (query.has('query') ? ' for ' + query.get('query') : '')};
+      }
+    }
+  }
+  let file = url.pathname.split('/').pop();
+  try { file = decodeURIComponent(file); } catch { /* Keep a literal percent in the filename. */ }
+  const order = file.match(/^(AOSC[\d-]+)\b/i);
+  const opinion = file.match(/^Opinion_(.+)\.pdf$/i);
+  const sourceName = ref.label.split(' · ')[0].trim();
+  let label = sourceName && sourceName !== url.hostname ? sourceName : title;
+  if (order) label = 'Florida Supreme Court administrative order ' + order[1] + ' (PDF)';
+  else if (opinion) label = title + ' (' + opinion[1] + ', PDF)';
+  else if (/\.pdf$/i.test(file)) label += ' (' + file + ')';
+  return {url:ref.url, label};
+}
+
+function readerSources(item) {
+  const destinations = new Map();
+  for (const ref of item.citations) {
+    const source = readerSource(ref, item.title);
+    if (!destinations.has(source.url)) destinations.set(source.url, source);
+  }
+  return [...destinations.values()];
+}
 async function loadArchive(url, fetcher=fetch) {
   let response=await fetcher(url);
   if(response.status===404 || response.status===410){
@@ -135,7 +190,7 @@ async function loadArchive(url, fetcher=fetch) {
   if(!response.ok)throw new Error('Archive request failed');
   return response.json();
 }
-if (typeof module !== 'undefined' && module.exports) module.exports={directoryDisplayGroups,countyDirectoryView,matchesDirectoryCourt,readableContactRows,opinionDisplayLines,loadArchive};
+if (typeof module !== 'undefined' && module.exports) module.exports={issueItems,readerSources,directoryDisplayGroups,countyDirectoryView,matchesDirectoryCourt,readableContactRows,opinionDisplayLines,loadArchive};
 if (typeof document !== 'undefined') (async () => {
   document.querySelectorAll('.site-nav details').forEach(menu=>menu.addEventListener('toggle',()=>{if(menu.open)document.querySelectorAll('.site-nav details').forEach(other=>{if(other!==menu&&!other.contains(menu)&&!menu.contains(other))other.open=false;});}));
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){const menus=[...document.querySelectorAll('.site-nav details[open]')];const menu=menus.reverse().find(m=>m.contains(document.activeElement))||menus[0];if(menu){menu.open=false;menu.querySelector('summary').focus();}}});
@@ -184,14 +239,21 @@ if (typeof document !== 'undefined') (async () => {
     });
     return body;
   }
-  function citations(parent,refs){
-    const sources=[...new Map(refs.map(c=>[c.url,c])).values()];
+  function citations(parent,item){
+    const sources=readerSources(item);
     const isOpinion=parent.classList.contains('case-body');
-    const line=node(isOpinion?'div':'p',undefined,isOpinion?'case-fact':undefined);
+    const line=node('div',undefined,isOpinion?'case-fact':undefined);
     line.append(node('strong',sources.length===1?'Source':'Sources',isOpinion?'case-label':undefined));
-    if(!isOpinion)line.append(': ');
-    const links=node('span');line.append(links);
-    sources.forEach((c,n)=>{if(n)links.append(' · ');const a=node('a',c.label.split(' · ')[0]);a.href=c.url;links.append(a);});parent.append(line);
+    const links=node('ul',undefined,'article-sources');
+    for(const source of sources){
+      const entry=node('li'), link=node('a',source.label);
+      link.href=source.url;
+      link.append(node('span',source.url,'source-url'));
+      entry.append(link);
+      links.append(entry);
+    }
+    line.append(links);
+    parent.append(line);
   }
   function render(selected, description){
     report.replaceChildren();periods.replaceChildren();status.textContent=description;status.hidden=!description;
@@ -209,14 +271,13 @@ if (typeof document !== 'undefined') (async () => {
       const heading=node('h2',title),toggle=node('summary');toggle.append(heading);section.append(toggle);
       const content=node('div',undefined,'section-content');
       selected.forEach(issue=>{
-        const part=issue.sections[key];
-        part.items.forEach(item=>{const article=node('article');if(key==='case_law')article.className='case-law-entry';article.append(node('h3',item.title));
+        issueItems(issue,key).forEach(item=>{const article=node('article');if(key==='case_law')article.className='case-law-entry';article.append(node('h3',item.title));
           const dates=[];if(item.publication_date)dates.push(`Published: ${item.publication_date}`);if(item.effective_date)dates.push(`Effective: ${item.effective_date}`);if(item.legal_status!=='unknown')dates.push(item.legal_status);
           if(item.inclusion_basis==='opening_baseline')dates.push('Opening evidence baseline');
           if(item.inclusion_basis==='effective')dates.push('Included for its stated effective date');
           if(dates.length)article.append(node('p',dates.join(' · '),'meta'));
           const detail=summary(item.summary,key==='case_law');article.append(detail);
-          citations(key==='case_law'?detail:article,item.citations);content.append(article);
+          citations(key==='case_law'?detail:article,item);content.append(article);
         });
       });section.append(content);report.append(section);
     }
@@ -308,7 +369,7 @@ if (typeof document !== 'undefined') (async () => {
     const list=node('ul');let count=0;
     const add=(title,href,detail)=>{const li=node('li'),a=node('a',title);a.href=href;li.append(a,node('p',detail,'meta'));list.append(li);count++;};
     if(terms.length){
-      issues.forEach(issue=>sections.forEach(([key,label])=>issue.sections[key].items.forEach(item=>{
+      issues.forEach(issue=>sections.forEach(([key,label])=>issueItems(issue,key).forEach(item=>{
         if(matches([item.title,item.summary,label].join(' ')))add(item.title,'./?'+new URLSearchParams({issue:issue.id})+'#section-'+key,label+' · '+period(issue));
       })));
       const latest=issues[0];
