@@ -754,7 +754,12 @@ def test_publish_mode_advances_to_export_handoff_without_deployment(tmp_path,mon
     assert w.inspect(second)['complete'] is False
     live['issues']=[expected]
     assert deployment.verify(second,7,9)['complete'] is True
-    assert w.inspect(second)['phase']=='publication_complete'
+    with monkeypatch.context() as patch:
+        patch.setattr(release, 'verification_policy', lambda: 'future-policy')
+        assert w.inspect(second)['phase'] == 'publication_complete'
+    with h.database(db) as conn:
+        h.invalidate_report(conn, prepared['capture_id'], 'Fixture editor', 'A material correction.')
+        assert deployment.completed_release(conn, w.load(second)) is None
 
 
 def test_explicit_directory_removal_requires_exact_review_and_preserves_others(tmp_path,supplement,monkeypatch):

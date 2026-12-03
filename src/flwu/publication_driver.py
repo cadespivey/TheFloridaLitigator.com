@@ -289,13 +289,18 @@ def recover_derivations(run_dir):
     config=w.load(run_dir)
     with w.locked(config),h.database(config['database']) as conn:
         events=w.events(conn,config,kinds=('publication_derivation_intent','publication_derivation'))
-        accepted=w.accepted(conn,config)
+        completed = {(e['packet_sha256'],e['receipt_sha256'],e['policy']) for e in events
+                     if e['kind'] == 'publication_derivation'}
         for intent in events:
-            if intent['kind']!='publication_derivation_intent':continue
-            decision=accepted.get(intent['packet_sha256'])
-            if not decision or h.sha(decision['receipt'])!=intent['receipt_sha256']:continue
-            completed=dict(intent,kind='publication_derivation')
-            if completed not in events:w.record(conn,config,completed);events.append(completed)
+            if intent['kind'] != 'publication_derivation_intent':
+                continue
+            key = (intent['packet_sha256'], intent['receipt_sha256'], intent['policy'])
+            if key in completed:
+                continue
+            decision = w.accepted(conn, config, packet_sha256=key[0]).get(key[0])
+            if decision and h.sha(decision['receipt']) == key[1]:
+                w.record(conn, config, dict(intent, kind='publication_derivation'))
+                completed.add(key)
 
 
 def _project(run_dir, state):

@@ -736,6 +736,11 @@ def inspect(run_dir, *, emit=False, inline=False):
 
 def inspect_locked(conn, config, *, emit=False, inline=False, selection=None, queue=None):
     """Select once under the coordinator lock, optionally retaining the exact packet."""
+    from flwu.workflow_deployment import completed_release
+    completed = completed_release(conn, config)
+    if completed:
+        from flwu import workflow_short
+        return workflow_short.present(conn, config, latest_queue(conn, config), accepted(conn, config), completed)
     from flwu import county_baseline_link
     county_baseline_link.ensure(conn, config)
     if queue is None:

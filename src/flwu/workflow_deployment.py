@@ -115,11 +115,15 @@ def _release_basis(conn):
 def _release_current(conn, config, manifest):
     if manifest['basis'] != _release_basis(conn):
         return False
+    return _only_delivery_since(conn, config, manifest['after_seq'])
+
+
+def _only_delivery_since(conn, config, after_seq):
     marks = ','.join('?' for _ in DELIVERY_EVENTS)
     changed = conn.execute(
         'SELECT 1 FROM captures WHERE seq>? AND (stream<>? OR '
         "coalesce(json_extract(payload,'$.workflow.kind'),'') NOT IN (" + marks + ')) LIMIT 1',
-        (manifest['after_seq'], w.stream(config), *DELIVERY_EVENTS),
+        (after_seq, w.stream(config), *DELIVERY_EVENTS),
     ).fetchone()
     return changed is None
 
@@ -144,14 +148,55 @@ def _approved_files(conn, config):
             w.record(conn, config, manifest)
         else:
             raise ValueError('Publication inputs changed during release validation. Resume the release.')
-    # Check local bytes even on a repeated CI poll. A changed export can never
-    # become the reference for what the live site should contain.
+    _check_local_files(manifest)
+    return manifest
+
+
+def _check_local_files(manifest):
     for item in manifest['files']:
         for key in ('source', 'destination'):
             path = Path(item[key])
             if not path.is_file() or h.sha(path.read_bytes()) != item['sha256']:
                 raise ValueError('Integrated publication file changed; reconcile before release')
-    return manifest
+
+
+def completed_release(conn, config):
+    """Resume an observed deployment under the approval policy used to ship it."""
+    if config['mode'] != 'publish':
+        return None
+    row = conn.execute(
+        "SELECT seq,json_extract(payload,'$.workflow') FROM captures "
+        "WHERE stream GLOB 'workflow:*' AND stream=? AND json_extract(payload,'$.workflow.kind')="
+        "'deployment_verified' ORDER BY seq DESC LIMIT 1", (w.stream(config),)).fetchone()
+    if row is None or not _only_delivery_since(conn, config, row[0]):
+        return None
+    deployed = json.loads(row[1])
+    integrated = w.events(conn, config, kinds=('publication_integrated',))
+    if not integrated or integrated[-1]['identity'] != deployed['identity']:
+        return None
+    bundle = integrated[-1]
+    proof = (bundle['identity'], deployed['repository'], deployed['pr'], deployed['commit'],
+             h.sha(bundle['files']), 'MERGED')
+    keys = ('identity', 'repository', 'pr', 'commit', 'bundle_sha256', 'state')
+    if not any(tuple(event.get(k) for k in keys) == proof
+               for event in w.events(conn, config, kinds=('release_observed',))):
+        return None
+    finalized = h.latest_finalized(conn, config['registry']['stream'])
+    if not finalized:
+        return None
+    issue_name = 'update-' + finalized['capture_id'][:20] + '.json'
+    issue_path = Path(config['archive']) / issue_name
+    issue_file = next((f for f in bundle['files'] if Path(f['destination']) == issue_path), None)
+    if not issue_file:
+        return None
+    _check_local_files(bundle)
+    provenance = w.read(issue_file['source'])['provenance']
+    if (provenance['capture_id'], provenance['report_sha256']) != (
+            finalized['capture_id'], finalized['report_sha256']):
+        return None
+    return dict(phase='publication_complete', complete=True, publication_performed=True,
+                build_identity=bundle['identity'], **{k:deployed[k] for k in
+                ('commit','site','run_url','verified_at')})
 
 
 def verify(run_dir,pr_number,run_id=None):
