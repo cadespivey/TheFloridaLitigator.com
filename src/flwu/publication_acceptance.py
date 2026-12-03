@@ -18,7 +18,7 @@ def report_row(conn, capture_id):
     return row
 
 
-def requirements(conn, row):
+def requirements(conn, row, *, include_findings=False):
     expected = {}
     for capture in conn.execute('SELECT seq,payload FROM captures WHERE stream=? AND seq<=? ORDER BY seq', (row['stream'], row['seq'])):
         payload = json.loads(capture['payload'])
@@ -28,14 +28,19 @@ def requirements(conn, row):
             if review['relevance'] == 'relevant':
                 expected[key] = {'version':review['receipt_sha256'], 'summary':review['summary'],
                                  'sha256':review['pdf_sha256'], 'capture_seq':capture['seq']}
+                if include_findings:
+                    expected[key]['finding'] = next(f for f in payload['findings']
+                                                    if f['kind']=='opinion' and f['key']==review['id'])
             else:
                 expected.pop(key, None)
         source = payload.get('source_gate_review')
         if source and source.get('acceptance_version') == 3:
             for finding in payload.get('findings', []):
-                expected['source:'+finding['key']] = {'version':h.sha(finding),
+                requirement = {'version':h.sha(finding),
                     'summary':None, 'sha256':source['sha256'], 'capture_seq':capture['seq'],
                     'kind':finding['kind'], 'facts':finding['facts']}
+                if include_findings:requirement['finding'] = finding
+                expected['source:'+finding['key']] = requirement
     if any(x['capture_seq'] > row['seq'] for x in expected.values()):
         raise ValueError('Reviewed findings changed after report capture; rebuild the report')
     return expected
@@ -71,6 +76,20 @@ def acquisition_queue(conn, row):
                                   (binding['queue_sha256'],)).fetchone()[0])
 
 
+def report_deferrals(conn, row, queue, report):
+    if 'deferral_sha256' not in report:
+        return {}
+    owner = report['contract_sha256']
+    if not report['deferral_sha256'] or not row['run_id'].startswith('workflow-report:' + owner + ':'):
+        raise ValueError('Publication deferral requires its original workflow report')
+    _, dispositions = publication_pending.authorized_deferrals(
+        conn, owner, row['stream'], queue,
+        through_seq=row['seq'], required=report['deferral_sha256'])
+    if not dispositions:
+        raise ValueError('Publication report has no pending tasks matching the saved deferral')
+    return dispositions
+
+
 def prior_rosters(conn, row):
     """Compare only with a finalized predecessor, never an unfinished capture."""
     prior = h.latest_finalized(conn, row['stream'], before_seq=row['seq'])
@@ -78,6 +97,49 @@ def prior_rosters(conn, row):
         return {}
     return {f['key']: f['facts']['entities'] for f in json.loads(prior['payload'])['findings']
             if f['kind'] == 'source_inventory' and f['facts'].get('entities')}
+
+
+def pinned_directory_baseline(conn, row, report):
+    """Resolve the same finalized baseline the report assembler used."""
+    owner = report.get('contract_sha256')
+    if not owner or not row['run_id'].startswith('workflow-report:'+owner+':'):
+        return {}
+    saved = conn.execute(
+        "SELECT json_extract(payload,'$.workflow.config') FROM captures WHERE stream=? AND seq<? "
+        "AND json_extract(payload,'$.workflow.kind')='initialized' ORDER BY seq LIMIT 1",
+        ('workflow:'+owner,row['seq'])).fetchone()
+    if saved is None:
+        return {}
+    config = json.loads(saved[0])
+    if h.sha(config)!=owner or config['registry']['stream']!=row['stream']:
+        raise ValueError('Report directory baseline differs from its workflow contract')
+    baseline = config.get('baseline_capture')
+    if not baseline or h.invalidation(conn,baseline):
+        return {}
+    saved = conn.execute(
+        "SELECT c.payload FROM captures c WHERE c.capture_id=? AND c.stream=? AND c.seq<? "
+        "AND EXISTS (SELECT 1 FROM finalized_reports f WHERE f.capture_seq=c.seq AND f.stream=c.stream)",
+        (baseline,row['stream'],row['seq'])).fetchone()
+    return {person['key']:person for person in json.loads(saved[0])['findings']
+            if person['kind'] in ('judge','clerk')} if saved else {}
+
+
+def matches_directory_projection(conn, person, finding_id, requirement, baseline):
+    if (requirement.get('kind') not in ('judge','clerk') or not person
+            or person['kind']!=requirement['kind']
+            or not any(c['sha256']==requirement['sha256'] for c in person['citations'])):
+        return False
+    if person['facts']==requirement['facts']:
+        return True
+    from flwu.workflow_report import restore_directory_link_evidence
+    saved = conn.execute("SELECT json_extract(payload,'$.findings') FROM captures WHERE seq=?",
+                         (requirement['capture_seq'],)).fetchone()
+    source = next((f for f in json.loads(saved[0])
+                   if 'source:'+f['key']==finding_id),None) if saved else None
+    if not source:
+        return False
+    current = dict(source,key=person['key'])
+    return person==restore_directory_link_evidence(current,baseline.get(person['key']))
 
 
 def roster_template(conn, row):
@@ -141,7 +203,9 @@ def validate(conn, manifest, report_bytes, *, require_latest=True):
     if manifest['acquisition'] != acquisition_snapshot(conn,row):
         raise ValueError('Publication acquisition binding differs from the saved standard update snapshot')
     index=AcquisitionIndex(conn,row['stream'],through_seq=row['seq'])
-    publication_pending.validate(acquisition_queue(conn, row), manifest['pending'], index)
+    queue = acquisition_queue(conn, row)
+    deferred = report_deferrals(conn, row, queue, payload.get('workflow_report', {}))
+    publication_pending.validate(queue, manifest['pending'], index, deferred=deferred)
     for finding in payload['findings']:
         for ref in finding['citations']:
             index.validate(ref)
@@ -155,6 +219,8 @@ def validate(conn, manifest, report_bytes, *, require_latest=True):
     candidates={f['key']:f for f in payload['findings'] if f['kind']=='candidate' and f['facts'].get('decision')=='include'}
     mapped=set()
     report_text=' '.join(BeautifulSoup(report_bytes,'html.parser').get_text(' ',strip=True).split())
+    person_records = {f['key']:f for f in payload['findings'] if f['kind'] in ('judge','clerk')}
+    baseline = None
     for decision in decisions:
         if set(decision)!={'finding_id','version','decision','candidate_key','reason','citations'}:
             raise ValueError('Invalid publication disposition fields')
@@ -181,11 +247,10 @@ def validate(conn, manifest, report_bytes, *, require_latest=True):
                 raise ValueError('Included candidate missing from reviewed report text')
             mapped.add(candidate['key'])
         elif decision['decision']=='include_directory':
-            person = next((f for f in payload['findings'] if f['key'] == decision['candidate_key']), None)
-            if (requirement.get('kind') not in ('judge', 'clerk') or not person
-                    or person['kind'] != requirement['kind']
-                    or person['facts'] != requirement['facts']
-                    or not any(c['sha256'] == requirement['sha256'] for c in person['citations'])):
+            person = person_records.get(decision['candidate_key'])
+            if baseline is None and person and person['facts']!=requirement.get('facts'):
+                baseline = pinned_directory_baseline(conn,row,payload.get('workflow_report',{}))
+            if not matches_directory_projection(conn,person,decision['finding_id'],requirement,baseline or {}):
                 raise ValueError('Directory inclusion must retain the reviewed personnel facts and acquired source')
             if not person['facts'].get('name') or ' '.join(person['facts']['name'].split()) not in report_text:
                 raise ValueError('Directory inclusion missing from reviewed report')

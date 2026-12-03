@@ -25,7 +25,7 @@ def test_large_file_uses_pinned_raw_endpoint_and_rejects_failed_or_truncated_byt
     raw = b'\xff\x00' + b'x' * (1024 * 1024 + 1)
     monkeypatch.setattr(deployment, 'github', lambda *a: dict(encoding='none', content='', size=len(raw)))
     def request(args, **kwargs):
-        assert args == ['gh', 'api', '-H', 'Accept: application/vnd.github.raw+json', ENDPOINT]
+        assert args == ['gh', 'api', '-H', 'Accept: application/vnd.github.v3.raw', ENDPOINT]
         assert kwargs == dict(cwd='/fixture', capture_output=True, timeout=90)
         return SimpleNamespace(returncode=1 if damage == 'failed' else 0,
                                stdout=raw[:-1] if damage == 'truncated' else raw,

@@ -29,10 +29,13 @@ def git_release(tmp_path,monkeypatch):
     with h.database(db):pass
     config=dict(checkout=str(root),database=str(db),run_dir=str(tmp_path/'run'),mode='publish')
     (Path(config['run_dir'])/'workflow').mkdir(parents=True)
-    plan=dict(identity='fixture-release',branch='publish/flwu-fixture',base_commit=base,files=['website/current.json'])
-    integrated=dict(kind='publication_integrated',identity=plan['identity'],files=[dict(destination=str(target),sha256=h.sha(target.read_bytes()))])
+    plan=dict(identity='fixture-release',checkout=str(root),branch='publish/flwu-fixture',
+              base_commit=base,files=['website/current.json'])
+    integrated=dict(kind='publication_integrated',identity=plan['identity'],files=[
+        dict(destination=str(target),sha256=h.sha(target.read_bytes()),
+             expected_previous_sha256=h.sha(b'old public data\n'))])
     events=[]
-    monkeypatch.setattr(executor.w,'events',lambda conn,cfg:[integrated])
+    monkeypatch.setattr(executor.w,'events',lambda conn,cfg,**kwargs:[integrated])
     monkeypatch.setattr(executor,'event',lambda cfg,e:events.append(e))
     return config,plan,git,target,unrelated,events
 
@@ -67,6 +70,25 @@ def test_changed_bundle_refused_before_git_mutation(git_release):
     with pytest.raises(ValueError,match='before staging'):executor._publish_branch(config,plan)
     assert git('branch','--show-current')=='main' and git('rev-parse','HEAD')==before
     assert target.read_text()=='concurrent edit'
+
+
+def test_prepared_release_worktree_stages_exact_bundle_and_preserves_pinned_changes(git_release):
+    config,plan,git,target,unrelated,_=git_release
+    worktree=Path(config['run_dir'])/'workflow/release-checkout'
+    git('worktree','add','--detach',str(worktree),plan['base_commit'])
+    assert executor.deployment.release_checkout(config)==worktree.resolve()
+    plan['checkout']=str(worktree.resolve())
+    data=worktree/'website/current.json'
+    data.write_text('concurrent worktree edit')
+    with pytest.raises(ValueError,match='release worktree differs|Release worktree differs'):
+        executor._publish_branch(config,plan)
+    assert data.read_text()=='concurrent worktree edit'
+    data.write_text('old public data\n')
+    commit=executor._publish_branch(config,plan)
+    assert git('show',commit+':website/current.json')=='new reviewed public data'
+    assert git('branch','--show-current')=='main'
+    assert target.read_text()=='new reviewed public data\n'
+    assert unrelated.read_text()=='preserve unrelated unstaged edits\n'
 
 
 def fake_remote(monkeypatch,*,checks=None,merged=False,run_status='completed',run_conclusion='success'):

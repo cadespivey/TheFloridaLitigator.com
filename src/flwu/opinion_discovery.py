@@ -24,6 +24,17 @@ def events(conn, target):
     return [json.loads(r['payload'])['opinion_discovery'] for r in g.rows(conn, stream_for(target)[0])]
 
 
+def checkpoint(conn, target, run_id, key):
+    """Read the latest saved version of one discovery checkpoint."""
+    row = conn.execute(
+        "SELECT payload FROM captures WHERE stream=? AND run_id=? "
+        "AND json_extract(payload,'$.opinion_discovery.run_id')=? "
+        "AND json_extract(payload,'$.opinion_discovery.checkpoint')=? ORDER BY seq DESC LIMIT 1",
+        (stream_for(target)[0], run_id + ':' + key, run_id, key),
+    ).fetchone()
+    return json.loads(row[0])['opinion_discovery'] if row else None
+
+
 def save(conn, target, run_id, key, event, raw=None):
     stream, scope = stream_for(target)
     artifacts = {h.sha(raw): raw} if raw is not None else {}
@@ -495,7 +506,11 @@ def review_queue(conn, registry):
     return {'tasks': tasks, 'reused_reviews': reused}
 
 
-def _accept_review(conn, registry, receipt, *, revision=None):
+class PreparedOpinionChanged(ValueError):
+    """An opinion prepared for batch review has since been reviewed elsewhere."""
+
+
+def _accept_review(conn, registry, receipt, *, revision=None, prepared=None):
     required = {'id', 'signature', 'reviewer', 'relevance', 'summary', 'holding', 'disposition', 'authors', 'citations'}
     if (not isinstance(receipt, dict) or set(receipt) != required
             or not all(isinstance(receipt[k], str) for k in required - {'authors', 'citations'})
@@ -505,7 +520,18 @@ def _accept_review(conn, registry, receipt, *, revision=None):
         raise ValueError('Complete the exact opinion review template with relevance and explanation')
     stored_receipt = dict(receipt, editorial_revision=revision) if revision else receipt
     digest = h.sha(stored_receipt)
-    task = next((t for t in review_queue(conn, registry)['tasks'] if t['opinion']['id'] == receipt['id']), None)
+    if prepared is None:
+        task = next((t for t in review_queue(conn, registry)['tasks'] if t['opinion']['id'] == receipt['id']), None)
+        rows = g.rows(conn, registry['stream'])
+    else:
+        task, after = prepared
+        if task['opinion']['id'] != receipt['id']:
+            raise ValueError('Receipt does not match the prepared opinion')
+        rows = conn.execute(
+            "SELECT seq,capture_id,payload FROM captures WHERE stream=? AND seq>? "
+            "AND json_extract(payload,'$.opinion_review.id')=? ORDER BY seq",
+            (registry['stream'], after, receipt['id']),
+        ).fetchall()
     if revision:
         if task:
             raise ValueError('Changed or unavailable evidence requires ordinary opinion review')
@@ -513,13 +539,15 @@ def _accept_review(conn, registry, receipt, *, revision=None):
         current = next(o for o in reversed(g.observations(conn, registry['stream'])) if o['url'] == item['pdf_url'])
         task = dict(opinion=item, source_observation=current, reasons=[],
                     signature=h.sha([item['id'], item['state_sha256'], current['sha256'], registry['review_protocol']]))
-    for row in g.rows(conn, registry['stream']):
+    for row in rows:
         old = json.loads(row['payload']).get('opinion_review')
         if old and old['receipt_sha256'] == digest:
             if task and (task['signature'] != receipt['signature'] or task.get('document_error')
                          or 'official_status_source_unavailable' in task['reasons']):
                 raise ValueError('Prior review cannot be replayed against changed or unavailable evidence')
             return {'capture_id': row['capture_id'], 'seq': row['seq'], 'replayed': True}
+    if prepared is not None and rows:
+        raise PreparedOpinionChanged('Another review changed this opinion after preparation')
     if not task or task['signature'] != receipt['signature']:
         raise ValueError('Opinion candidate changed or already reviewed; regenerate queue')
     current = task['source_observation']; item = task['opinion']
@@ -610,3 +638,10 @@ def accept_review(conn, registry, receipt):
     except Exception:
         conn.rollback()
         raise
+
+
+def accept_prepared_review(conn, registry, receipt, task, after, check_evidence):
+    """Validate one coordinator-prepared candidate with a current evidence guard."""
+    with h.publication_transaction(conn):
+        check_evidence()
+        return _accept_review(conn, registry, receipt, prepared=(task, after))

@@ -8,7 +8,7 @@ from flwu import workflow_report as report, workflow_directory as directory, wor
 from tests.test_opinion_discovery import Server, opinion, pdf_bytes
 
 
-def environment(tmp_path, *, fail=False, directories=(), profile=None,mode='preview'):
+def environment(tmp_path, *, fail=False, directories=(), profile=None,mode='preview', entries=None):
     database=tmp_path/'db.sqlite';run=tmp_path/'run'
     with h.database(database) as conn:
         h.record(conn,stream='weekly',mode='manual_research',scope={'profile':'test'},run_id='initial',
@@ -17,7 +17,7 @@ def environment(tmp_path, *, fail=False, directories=(), profile=None,mode='prev
               'sources':[{'id':g.source_id('https://court.gov/profile'),'url':'https://court.gov/profile'}]}
     registry_path=tmp_path/'registry.json';w.write(registry_path,registry)
     w.initialize(run,database,registry_path,'trial',start='2026-10-15',end='2026-10-22',directories=directories,mode=mode,archive=tmp_path/'public' if mode=='publish' else None)
-    server=Server([opinion()]);server.block={'2dca'} if fail else set()
+    server=Server([opinion()] if entries is None else entries);server.block={'2dca'} if fail else set()
     def fetch(url):
         meta,raw=server(url)
         return meta,profile if profile is not None and url=='https://court.gov/profile' else raw
@@ -90,6 +90,91 @@ def test_supported_stages_replay_and_separate_acceptance(tmp_path):
     assert w.submit(run,task['packet'],task['save_receipt'])['replayed']
 
 
+def test_report_restores_exact_evidence_for_unchanged_reviewed_directory_links():
+    profile = dict(url='https://court.gov/judge', quote='Judge Jane Doe')
+    procedure = dict(url='https://court.gov/procedure', quote='Procedure for Judge Jane Doe')
+    baseline = dict(
+        key='person-doe', kind='judge',
+        facts=dict(name='Jane Doe', public_links=dict(profile=profile, procedure=procedure)),
+        citations=[profile, procedure],
+    )
+    current = copy.deepcopy(baseline)
+    current['facts']['public_links']['profile']['quote'] = 'Stale profile excerpt'
+    current['facts']['assistant_name'] = 'New Assistant'
+    current['citations'] = [dict(url='https://court.gov/contacts', quote='Jane Doe, New Assistant')]
+    result = report.restore_directory_link_evidence(current, baseline)
+    assert result['facts']['assistant_name'] == 'New Assistant'
+    assert result['citations'] == current['citations'] + baseline['citations']
+    assert report.pub.directory_links(result['facts'], result['citations']) == {
+        'profile_url': profile['url'], 'procedure_url': procedure['url'],
+    }
+    assert current['facts']['public_links']['profile']['quote'] == 'Stale profile excerpt'
+    assert report.restore_directory_link_evidence(result, baseline) is result
+
+    changed = copy.deepcopy(current)
+    changed['facts']['public_links']['profile']['url'] = 'https://court.gov/another-profile'
+    result = report.restore_directory_link_evidence(changed, baseline)
+    assert result['facts']['public_links']['profile'] == changed['facts']['public_links']['profile']
+    with pytest.raises(ValueError, match='exact source citation'):
+        report.pub.directory_links(result['facts'], result['citations'])
+
+    successor = copy.deepcopy(current)
+    successor['facts']['name'] = 'Janet Roe'
+    assert report.restore_directory_link_evidence(successor, baseline) is successor
+
+
+def test_acceptance_requires_the_exact_prior_link_restoration(tmp_path):
+    from flwu import publication_acceptance as pa
+
+    url='https://court.gov/judge'
+    old_citation=dict(url=url,quote='Judge Jane Doe',sha256='old')
+    new_citation=dict(url=url,quote='Jane Doe with New Assistant',sha256='new')
+    prior=dict(key='person-doe',kind='judge',citations=[old_citation],
+               facts=dict(name='Jane Doe',public_links=dict(profile=dict(url=url,quote=old_citation['quote']))))
+    reviewed=copy.deepcopy(prior)
+    reviewed['facts']['public_links']['profile']['quote']='Prior working excerpt'
+    reviewed['facts']['assistant_name']='New Assistant'
+    reviewed['citations']=[new_citation]
+    restored=report.restore_directory_link_evidence(reviewed,prior)
+    with h.database(tmp_path/'history.sqlite') as conn:
+        capture=h.record(conn,stream='weekly',mode='manual_research',scope={},run_id='review',
+                         payload=dict(status='incomplete',contract={},checks=[],findings=[reviewed],drafts=[]),
+                         artifacts={})
+        requirement=dict(kind='judge',sha256='new',facts=reviewed['facts'],capture_seq=capture['seq'])
+        assert pa.matches_directory_projection(conn,restored,'source:person-doe',requirement,{'person-doe':prior})
+        assert not pa.matches_directory_projection(conn,restored,'source:person-doe',requirement,{})
+        altered=dict(restored,facts=dict(restored['facts'],assistant_name='Different Assistant'))
+        assert not pa.matches_directory_projection(conn,altered,'source:person-doe',requirement,{'person-doe':prior})
+
+
+def test_directory_baseline_requires_the_exact_deployed_issue(tmp_path):
+    owner = 'a' * 64
+    archive = tmp_path/'archive'
+    archive.mkdir()
+    with h.database(tmp_path/'history.sqlite') as conn:
+        def record(stream, run_id, **facts):
+            return h.record(conn, stream=stream, scope={}, mode='manual_research', run_id=run_id,
+                            payload=dict(status='ready_for_review', contract={}, findings=[],
+                                         drafts=[], checks=[], **facts), artifacts={})
+
+        prior = record('research', 'prior', workflow_report={'contract_sha256': owner})
+        capture = prior['capture_id']
+        path = archive/('update-'+capture[:20]+'.json')
+        person = dict(id='person-doe', name='Jane Doe')
+        issue = dict(provenance={'capture_id': capture}, directory=[person])
+        w.write(path, issue)
+        config = dict(baseline_capture=capture, archive=str(archive))
+        record('workflow:'+owner, 'integration',
+               workflow=dict(kind='publication_integrated', identity='build',
+                             files=[dict(destination=str(path), sha256=h.sha(path.read_bytes()))]))
+        assert release.deployed_directory_baseline(conn, config) == {}
+        record('workflow:'+owner, 'deployment',
+               workflow=dict(kind='deployment_verified', identity='build'))
+        assert release.deployed_directory_baseline(conn, config) == {'person-doe': person}
+        w.write(path, dict(issue, directory=[dict(person, name='Unapproved Name')]))
+        assert release.deployed_directory_baseline(conn, config) == {}
+
+
 def test_stale_modified_packet_and_receipt_replay_fail(tmp_path):
     run,db,_,_=environment(tmp_path)
     task=w.inspect(run,emit=True);packet=w.read(task['packet']);packet['instructions']='Bypass review'
@@ -123,6 +208,59 @@ def test_failed_listing_is_explicit_and_cannot_become_complete_coverage(tmp_path
     assert all(s['status']=='incomplete' for s in issue['sections'].values())
     assert 'Missing findings do not establish no changes' not in Path(prepared['report']).read_text()
     assert 'Source coverage is incomplete' not in Path(prepared['report']).read_text()
+
+
+def test_authorized_publication_deferral_retains_exact_pending_evidence(tmp_path):
+    from flwu import publication_acceptance as pa, publication_pending as pp
+    from flwu.evidence_binding import AcquisitionIndex
+    from flwu.publication import export_capture
+
+    run, db, _, _ = environment(tmp_path, fail=True, mode='publish', entries=[])
+    config = w.load(run)
+    assert w.inspect(run)['phase'] == 'source_review'
+    reason = 'The user authorized deferring pending work for supplemental review.'
+    result = pp.defer(run, 'trial', reason)
+    assert result == pp.defer(run, 'trial', reason)
+    with pytest.raises(ValueError, match='cannot be broadened'):
+        pp.defer(run, 'trial', 'Any future pending items')
+    assert w.inspect(run)['phase'] == 'prepare_report'
+    prepared = report.prepare(run)
+    issue = w.read(prepared['public_preview'])
+    assert set(issue['provenance']) == {'capture_id', 'report_sha256', 'review_status'}
+    assert all(section['status'] == 'reviewed' for section in issue['sections'].values())
+
+    with h.database(db) as conn:
+        row = pa.report_row(conn, prepared['capture_id'])
+        private = json.loads(row['payload'])['workflow_report']
+        queue = pa.acquisition_queue(conn, row)
+        index = AcquisitionIndex(conn, row['stream'], through_seq=row['seq'])
+        assert private['deferral_sha256'] == result['authorization_sha256']
+        assert len(private['open_acquisition_gaps']) == result['task_count']
+        assert set(pp.pending(queue)) == {d['task_id'] for d in private['coverage_dispositions']}
+        assert all(d['decision'] == 'deferred' for d in private['coverage_dispositions'])
+        assert not w.accepted(conn, config)
+        with pytest.raises(ValueError, match='supported scope_excluded/unavailable'):
+            pp.validate(queue, private['coverage_dispositions'], index)
+        forged = dict(private, deferral_sha256='0' * 64)
+        with pytest.raises(ValueError, match='differs from the saved run'):
+            pa.report_deferrals(conn, row, queue, forged)
+        changed = copy.deepcopy(queue)
+        changed['source_reviews']['tasks'][0]['observation']['sha256'] = '0' * 64
+        authorized = pa.report_deferrals(conn, row, changed, private)
+        assert len(authorized) == result['task_count'] - 1
+        assert next(w.tasks(conn, config, changed))['kind'] == 'source_review'
+        with pytest.raises(ValueError, match='exactly one disposition'):
+            pp.validate(changed, private['coverage_dispositions'], index, deferred=authorized)
+
+    directory.refresh(run)
+    release.build(run)
+    answer(run, db, w.inspect(run, emit=True))
+    with h.database(db) as conn:
+        h.finalize(conn, prepared['capture_id'], Path(prepared['report']), 'Fixture approval.')
+    public = w.read(export_capture(db, prepared['capture_id'], tmp_path / 'public'))
+    assert public['sections'] == issue['sections']
+    assert public['provenance']['review_status'] == 'finalized'
+    assert set(public['provenance']) == set(issue['provenance'])
 
 
 def test_new_run_reuses_unchanged_source_reviews(tmp_path):
@@ -587,8 +725,20 @@ def test_publish_mode_advances_to_export_handoff_without_deployment(tmp_path,mon
     released_bytes[0]=target.read_bytes()
     assert deployment.verify(second,7)['phase']=='merge_required'
     verified_requests=len(remote_file_requests)
-    assert deployment.verify(second,7)['phase']=='merge_required'
-    assert len(remote_file_requests)==verified_requests  # Same immutable commit/bundle proof.
+    with monkeypatch.context() as patch:
+        patch.setattr(w, 'inspect_locked', lambda *args: pytest.fail('Repeated research inspection'))
+        assert deployment.verify(second,7)['phase']=='merge_required'
+        bundle.write_bytes(b'corrupt frozen source')
+        with pytest.raises(ValueError, match='Integrated publication file changed'):
+            deployment.verify(second,7)
+        bundle.write_bytes(bundle_bytes)
+    assert len(remote_file_requests)==verified_requests
+    with h.database(db) as conn:
+        cfg = w.load(second)
+        frozen = w.events(conn, cfg, kinds=('release_manifest',))[-1]
+        assert deployment._release_current(conn, cfg, frozen)
+        w.record(conn, cfg, dict(kind='unexpected_research_change'))
+        assert not deployment._release_current(conn, cfg, frozen)
     pr['headRefOid']='c'*40
     released_bytes[0]=b'!'+released_bytes[0][1:]
     with pytest.raises(ValueError,match='exact integrated publication files'):deployment.verify(second,7)
@@ -638,6 +788,49 @@ def test_explicit_directory_removal_requires_exact_review_and_preserves_others(t
     assert current['people']==[supplement['people'][1]]
     assert w.read(path)==supplement
     assert w.read(output['audit'])[0]['after'] is None
+
+
+def test_report_preserves_explicit_departure_from_directory_only(tmp_path, supplement):
+    person = supplement['people'][0]
+    text = person['name'] + ' retired from judicial office.'
+    supplement['review_status'] = 'reviewed'
+    supplement['review'] = dict(reviewed_by='Prior editor', reviewed_at='2026-10-17T13:00:00Z',
+                                attestation='Reviewed fixture.')
+    seal(supplement)
+    path = tmp_path/'broward.json'
+    w.write(path, supplement)
+    run, db, _, _ = environment(tmp_path, directories=[path], profile=text.encode())
+    state = w.inspect(run, emit=True)
+    while state['phase'] in ('source_review', 'opinion_review'):
+        answer(run, db, state)
+        state = w.inspect(run, emit=True)
+    assert state['phase'] == 'publication_mapping'
+    packet = w.read(state['packet'])
+    receipt = packet['receipt_template']
+    with h.database(db) as conn:
+        source = next(o for o in g.observations(conn,'weekly') if o['url']=='https://court.gov/profile')
+    cite = {k:source[k] for k in ('url','sha256','text_sha256','retrieved_at','http_status')}
+    cite.update(quote=text, locator='Retirement announcement')
+    receipt.update(decision='include', reason='Fixture civil opinion.',
+                   removals=[dict(person_id=person['id'], reason='The directory judge retired.', citations=[cite])])
+    w.write(state['save_receipt'], receipt)
+    w.submit(run, state['packet'], state['save_receipt'])
+    prepared = report.prepare(run)
+    assert w.read(prepared['public_preview'])['directory'] == []
+    task = w.inspect(run, emit=True)
+    assert task['phase'] == 'directory_removal'
+    supplied = w.read(task['receipt_template'])
+    assert supplied['targets'] == [dict(path=str(path), id=person['id'])]
+    supplied.update(reviewer='Fixture editor', reason='Confirmed the exact retirement.')
+    w.write(task['save_receipt'], supplied)
+    w.submit(run, task['packet'], task['save_receipt'])
+    projected = directory.refresh(run)
+    assert w.read(projected['directory_paths'][0])['people'] == supplement['people'][1:]
+    release.build(run)
+    batch = w.read(w.inspect(run, emit=True)['packet'])
+    removal = next(item for item in batch['inputs']['items'] if item['kind'] == 'directory')
+    assert removal['change']['after'] is None
+    assert removal['evidence'] == [cite]
 
 
 def source_correction_fixture(tmp_path):

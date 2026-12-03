@@ -38,7 +38,7 @@ def json_command(config,args,*,allowed=(0,)):
 
 def event(config,body):
     with w.locked(config),h.database(config['database']) as conn:
-        if body not in w.events(conn,config):w.record(conn,config,body)
+        if body not in w.events(conn,config,kinds=(body['kind'],)):w.record(conn,config,body)
 
 
 @contextmanager
@@ -66,47 +66,69 @@ def _pr(config,branch):
 def _publish_branch(config,plan):
     files=plan['files'];branch=plan['branch']
     with h.database(config['database']) as conn:
-        integrated=next(e for e in reversed(w.events(conn,config)) if e['kind']=='publication_integrated' and e['identity']==plan['identity'])
+        integrated=next(e for e in reversed(w.events(conn,config,kinds=('publication_integrated',)))
+                        if e['identity']==plan['identity'])
     for item in integrated['files']:
         if h.sha(Path(item['destination']).read_bytes())!=item['sha256']:
             raise ValueError('Release file changed before staging')
+    pinned=Path(config['checkout']).resolve()
+    root=Path(plan['checkout'])
+    git_config=dict(config,checkout=str(root))
     # Implementation/renderer changes need their own reviewed code release; never
     # mix them silently into a data-only commit or deploy with an unreviewed build.
-    changed=command(config,['git','status','--porcelain','--untracked-files=all','--','src','pyproject.toml','.github/workflows/pages.yml']).stdout
+    changed=command(git_config,['git','status','--porcelain','--untracked-files=all','--','src','pyproject.toml','.github/workflows/pages.yml']).stdout
     if changed.strip():raise ValueError('Commit/release maintained implementation changes separately before the data-only website release')
-    staged=command(config,['git','diff','--cached','--name-only','-z']).stdout.split('\0')
+    staged=command(git_config,['git','diff','--cached','--name-only','-z']).stdout.split('\0')
     if set(filter(None,staged))-set(files):raise ValueError('Unrelated staged changes are present; preserve them and resolve staging before release')
-    current=command(config,['git','branch','--show-current']).stdout.strip()
+    current=command(git_config,['git','branch','--show-current']).stdout.strip()
     if current!=branch:
-        exists=command(config,['git','show-ref','--verify','--quiet','refs/heads/'+branch],allowed=(0,1)).returncode==0
-        command(config,['git','switch',branch] if exists else ['git','switch','-c',branch,plan['base_commit']])
+        exists=command(git_config,['git','show-ref','--verify','--quiet','refs/heads/'+branch],allowed=(0,1)).returncode==0
+        command(git_config,['git','switch',branch] if exists else ['git','switch','-c',branch,plan['base_commit']])
+    if root!=pinned:
+        from flwu.derived_cache import write_bytes
+        copies=[]
+        for item in integrated['files']:
+            source=Path(item['destination'])
+            target=root/source.relative_to(pinned)
+            if target.resolve()!=target:
+                raise ValueError('Release target must not pass through a symlink')
+            raw=source.read_bytes()
+            before=h.sha(target.read_bytes()) if target.exists() else None
+            if h.sha(raw)!=item['sha256'] or before not in (item['expected_previous_sha256'],item['sha256']):
+                raise ValueError('Release worktree differs from the pinned prior or accepted publication bytes')
+            copies.append((target,raw,before))
+        for target,raw,before in copies:
+            current=h.sha(target.read_bytes()) if target.exists() else None
+            if current!=before or target.resolve()!=target:
+                raise ValueError('Publication file changed in the release worktree')
+            write_bytes(target,raw)
     # Stage only the pinned bundle. Already committed bytes do not create a new
     # commit; a crash before push can safely execute this same sequence again.
-    command(config,['git','add','--',*files])
-    command(config,[sys.executable,'scripts/check_public_credentials.py'])
+    command(git_config,['git','add','--',*files])
+    command(git_config,[sys.executable,'scripts/check_public_credentials.py'])
     for item in integrated['files']:
-        relative=str(Path(item['destination']).relative_to(Path(config['checkout'])))
-        raw=subprocess.run(['git','show',':'+relative],cwd=config['checkout'],capture_output=True,timeout=90)
+        relative=str(Path(item['destination']).relative_to(pinned))
+        raw=subprocess.run(['git','show',':'+relative],cwd=root,capture_output=True,timeout=90)
         if raw.returncode or h.sha(raw.stdout)!=item['sha256']:raise ValueError('Staged release bytes differ from the pinned publication')
-    changed=command(config,['git','diff','--cached','--quiet','--',*files],allowed=(0,1)).returncode==1
+    changed=command(git_config,['git','diff','--cached','--quiet','--',*files],allowed=(0,1)).returncode==1
     if changed:
-        email=command(config,['git','config','--get','user.email'],allowed=(0,1)).stdout.strip()
-        if email!=NOREPLY:command(config,['git','config','user.email',NOREPLY])
-        name=command(config,['git','config','--get','user.name'],allowed=(0,1)).stdout.strip()
-        if not name:command(config,['git','config','user.name','Cade Spivey'])
+        email=command(git_config,['git','config','--get','user.email'],allowed=(0,1)).stdout.strip()
+        if email!=NOREPLY:command(git_config,['git','config','user.email',NOREPLY])
+        name=command(git_config,['git','config','--get','user.name'],allowed=(0,1)).stdout.strip()
+        if not name:command(git_config,['git','config','user.name','Cade Spivey'])
         for variable in ('GIT_AUTHOR_IDENT','GIT_COMMITTER_IDENT'):
-            identity=command(config,['git','var',variable]).stdout
+            identity=command(git_config,['git','var',variable]).stdout
             if '<'+NOREPLY+'>' not in identity:raise ValueError('Effective Git identity must use the required no-reply email')
-        command(config,['git','commit','--only','-m','Publish reviewed Florida Litigator update','--',*files])
-    commit=command(config,['git','rev-parse','HEAD']).stdout.strip()
+        command(git_config,['git','commit','--only','-m','Publish reviewed Florida Litigator update','--',*files])
+    commit=command(git_config,['git','rev-parse','HEAD']).stdout.strip()
     # Re-read pinned file bytes before an external mutation; do not push a stale
     # or concurrently edited bundle merely because an earlier build passed.
     for item in integrated['files']:
         if h.sha(Path(item['destination']).read_bytes())!=item['sha256']:raise ValueError('Release file changed before push')
-        relative=str(Path(item['destination']).relative_to(Path(config['checkout'])))
-        raw=subprocess.run(['git','show',commit+':'+relative],cwd=config['checkout'],capture_output=True,timeout=90)
+        relative=str(Path(item['destination']).relative_to(pinned))
+        raw=subprocess.run(['git','show',commit+':'+relative],cwd=root,capture_output=True,timeout=90)
         if raw.returncode or h.sha(raw.stdout)!=item['sha256']:raise ValueError('Recorded commit does not contain the exact publication bundle')
-    command(config,['git','push','-u','origin',branch])
+    command(git_config,['git','push','-u','origin',branch])
     event(config,dict(kind='release_branch_pushed',identity=plan['identity'],branch=branch,commit=commit))
     return commit
 
@@ -119,7 +141,7 @@ def _once(config,plan,merge):
         pr=_pr(config,plan['branch'])
         if not pr:
             body=Path(config['run_dir'])/'workflow/release-pr-body.txt'
-            body.write_text('Publish the approved current Florida Litigator report and directory projections.\n\nValidation: source-bound findings, named membership, exact report/build and publication approval verified by the workflow. No historical reports were re-reviewed.\n')
+            body.write_text('Publish the reviewed Florida Litigator issue and directory updates. The publication workflow verified the report and directory files against the release candidate.\n')
             command(config,['gh','pr','create','--base','main','--head',plan['branch'],'--title','Publish reviewed Florida Litigator update','--body-file',str(body)])
             pr=_pr(config,plan['branch'])
             if pr is None:raise ValueError('Created release PR could not be located; preserve the branch and inspect the remote before retrying')

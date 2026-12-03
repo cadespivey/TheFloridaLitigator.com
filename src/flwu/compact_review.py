@@ -208,6 +208,11 @@ def prepare(conn, task, config=None):
         answer_help = {'decision':['no_material_change','material_change','insufficient_evidence'],
             'evidence':'Choose supplied C/P evidence IDs; code copies quotes and provenance.',
             'people':'Only changed judge/clerk records. Prefer chambers_phone/chambers_address/assistant_name/assistant_contact for judges and office_phone/office_address/office_contact for clerks; retain existing field names when updating. No source-provenance labels. Each: person (supplied person reference or new), name, kind (judge/clerk), evidence (IDs), fields {field_name:{value:...,evidence:ID}}. Omit unreviewed fields. A successor is new, not a rename.'}
+        answer_help['publication_candidate'] = (
+            'Optional for a material rule or procedure change. Supply publication_candidate with section, title, '
+            'publication_date and effective_date (stated dates or null), legal_status, and change_analysis '
+            '(material=true, previous_requirement, current_requirement, practical_effect, basis_quote). '
+            'Quote the selected evidence exactly. The summary above becomes the public summary.')
         answer_help['field_values']='Copy every structured field value from its cited passage or acquired current link, including capitalization and punctuation. This also applies to divisions, office hours and operating instructions. Put paraphrased practical explanations in summary; do not combine separated passages into a field value. Only the contact-formatting whitespace exception below applies.'
         answer_help['contacts']='For a new person include current phone, address, email and assistant contacts explicitly supported in these passages, even if unchanged on the page. Phone, address and assistant contact text may differ from the page in formatting whitespace only (spaces, tabs, line breaks, nonbreaking spaces); spelling, case, punctuation, digits, emails, URLs and evidence must stay exact. Retain address line breaks when useful. Never invent missing contacts or inherit predecessor personal contacts. Existing-person updates preserve untouched fields. Omit career biography.'
         answer_help['staff']='Supported changes to chambers staff belong in the judge’s fields, including law clerks and bailiffs; they need not be separate judge or elected-clerk entities. Select current identity evidence as well as the changed staff passage.'
@@ -232,6 +237,8 @@ def prepare(conn, task, config=None):
                 instructions='Use only these acquired passages. Do not write scripts, hashes or citations. Select evidence IDs and provide a concise semantic answer. Unknown significance is unresolved; do not invent technical or legal causes. A recorded official-source conflict alone is not missing evidence; preserve both statements without deciding control. Read the complete card; never infer truncated content.')
     if kind == 'source_review':
         card['source_context'] = context
+        if config and config.get('start') and config.get('end'):
+            card['reporting_window'] = dict(start=config['start'], end=config['end'])
     if not exception and kind=='source_review' and 'links' in obs:
         current_links=set(obs['links'])
         prior_links=set(previous_source['links']) if previous_source is not None and 'links' in previous_source else None
@@ -311,7 +318,10 @@ def compile_answer(task, bundle, answer):
         from flwu.publication_driver import compile_card
         return compile_card(task,bundle,answer)
     expected = set(bundle['answer_template'])
-    if set(answer) not in (expected, expected|{'reviewer'}): raise ValueError('Use only this task answer template fields')
+    extras = {'reviewer'}
+    if 'publication_candidate' in bundle['card'].get('answer_help', {}):
+        extras.add('publication_candidate')
+    if not expected <= answer.keys() <= expected | extras: raise ValueError('Use only this task answer template fields')
     reviewer = _text(answer.get('reviewer','Model identity unavailable'), 'reviewer')
     summary = _text(answer['summary'], 'summary')
     receipt = copy.deepcopy(task['receipt_template'])
@@ -327,6 +337,8 @@ def compile_answer(task, bundle, answer):
         return receipt
     if answer['decision'] not in ('no_material_change','material_change','insufficient_evidence'): raise ValueError('Invalid source decision')
     if not isinstance(answer['people'],list): raise ValueError('people must be an array')
+    if answer.get('publication_candidate') is not None and answer['decision'] != 'material_change':
+        raise ValueError('A publication candidate requires a supported material change')
     if answer['decision']=='insufficient_evidence': return None
     refs = _refs(answer['evidence'], bundle, full=True)
     if not any(c['sha256']==task['inputs']['observation']['sha256'] for c in refs): raise ValueError('Answer must select current acquired evidence')
@@ -387,12 +399,29 @@ def compile_answer(task, bundle, answer):
             finding['facts']['fields'][field]=revised;cites.extend(citation)
         finding['citations']=_unique(cites)
         receipt['findings'].append(finding)
-    if not receipt['findings']:
+    candidate = answer.get('publication_candidate')
+    if not receipt['findings'] or candidate is not None:
         key='source-change-'+task['identity']
         old=next((f for f in task['inputs'].get('prior_findings',[]) if f['key']==key),None)
         facts=copy.deepcopy(old['facts']) if old else {}
+        facts.pop('publication_candidate', None)
         facts['summary']=summary
-        receipt['findings']=[dict(key=key,kind=old['kind'] if old else 'source_change',facts=facts,
-                                   citations=refs,expected_version=old['expected_version'] if old else None)]
+        if candidate is not None:
+            fields = {'section','title','publication_date','effective_date','legal_status','change_analysis'}
+            if (not isinstance(candidate, dict) or set(candidate) != fields or
+                    candidate['section'] not in ('statutes','procedural_rules','local_rules')):
+                raise ValueError('Use the publication_candidate fields supplied for a statute or rule change')
+            _text(candidate['title'], 'title')
+            _text(candidate['legal_status'], 'legal_status')
+            from flwu.editorial import validate_change
+            candidate = dict(candidate, id=key, summary=summary)
+            validate_change(candidate, refs)
+            from flwu.publication import period_item_dates
+            window = bundle['card'].get('reporting_window')
+            if window:
+                period_item_dates(candidate, window['start'], window['end'])
+            facts['publication_candidate'] = candidate
+        receipt['findings'].append(dict(key=key,kind=old['kind'] if old else 'source_change',facts=facts,
+                                   citations=refs,expected_version=old['expected_version'] if old else None))
     receipt['outcome']='updated_findings'
     return receipt

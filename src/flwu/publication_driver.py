@@ -34,6 +34,19 @@ def _base_records(conn, config):
             if f['kind'] in ('judge','clerk','source_inventory')}
 
 
+def _mapping_rosters(conn, config, decisions, requirements):
+    records = _base_records(conn, config)
+    for requirement in requirements.values():
+        finding = requirement['finding']
+        if finding['kind'] == 'source_inventory':
+            records[finding['key']] = finding
+    for decision in decisions.values():
+        if decision['task']['kind'] == 'publication_mapping':
+            for record in decision['receipt']['inventories'] + decision['receipt']['personnel']:
+                records[record['key']] = record
+    return records
+
+
 def _scope(finding):
     facts=finding['facts']
     counties=facts.get('counties');courts=facts.get('court_ids')
@@ -123,7 +136,8 @@ def baseline_candidate(conn,config,task,row):
     return {k:copy.deepcopy(v) for k,v in facts.items() if k!='decision'}
 
 
-def mapping(conn, config, task, *, supplied=None):
+def mapping(conn, config, task, *, supplied=None, decisions=None, rosters=None, index=None,
+            scopes=None, directory_values=None, directory_hashes=None):
     """Return a receipt only when meaning is already explicitly recorded."""
     from flwu import workflow_report as report
     req=task['inputs'];finding=req['finding'];kind=finding['kind'];facts=finding['facts']
@@ -134,44 +148,66 @@ def mapping(conn, config, task, *, supplied=None):
         if baseline is None:raise ValueError('Pinned finalized baseline is missing')
         if req['capture_seq']<=baseline[0]:
             candidate=baseline_candidate(conn,config,task,baseline)
+            if candidate:
+                bounds = req['reporting_window']
+                try:
+                    report.pub.period_item_dates(candidate, bounds['start'], bounds['end'])
+                except ValueError:
+                    return None
             receipt.update(decision='include' if candidate else 'exclude',candidate=candidate,
                            reason='Code reused the exact approved baseline text within the requested interval.' if candidate else
                                   'This exact reviewed finding predates the finalized baseline and is outside the requested interval; no new reviewed change is recorded.')
-            report.validate_decision(conn,config,task,receipt)
+            if candidate is None and kind == 'source_change':
+                from flwu.evidence_binding import AcquisitionIndex
+                if index is None:index=AcquisitionIndex(conn, config['registry']['stream'])
+                primary = []
+                for citation in receipt['citations']:
+                    if citation['sha256'] != req['sha256'] or not citation.get('quote'):
+                        continue
+                    try:
+                        index.validate(citation)
+                    except ValueError:
+                        continue
+                    primary.append(citation)
+                if primary:receipt['citations'] = primary
+            report.validate_decision(conn,config,task,receipt,index=index,
+                                     directory_values=directory_values,directory_hashes=directory_hashes)
             return receipt
     if kind=='opinion':
         published=facts.get('published_date')
         if not published:return None
         date.fromisoformat(published)
         bounds=req['reporting_window'];changed=False
-        for e in w.accepted(conn,config).values():
+        if decisions is None:decisions=w.accepted(conn,config)
+        for e in decisions.values():
             if e['task']['kind']=='opinion_review' and e['task']['identity']==finding['key']:
                 reasons=e['task']['inputs'].get('reasons',[])
                 changed=('official_status_metadata_changed' in reasons or
                          ('new_or_changed_pdf' in reasons and 'new_or_unreviewed_opinion' not in reasons))
-        if bounds['start']<=published<=bounds['end'] or changed:
+        if changed and not bounds['start'] <= published <= bounds['end']:
+            return None  # Ask for the evidenced date of the revision or withdrawal.
+        if bounds['start']<=published<=bounds['end']:
             receipt['decision']='include'
         else:
             receipt.update(decision='exclude',candidate=None,
                            reason='The recorded issuance date is outside this reporting window; no reviewed revision/status trigger is recorded for this run.')
-    elif kind=='candidate':
+    elif kind=='candidate' or (kind=='source_change' and facts.get('publication_candidate')):
+        if kind == 'source_change':
+            receipt['candidate'] = copy.deepcopy(facts['publication_candidate'])
         candidate=receipt['candidate']
         try:
             from flwu.editorial import validate_change
             validate_change(candidate,receipt['citations'])
+            bounds = req['reporting_window']
+            report.pub.period_item_dates(candidate, bounds['start'], bounds['end'])
             if not candidate.get('title') or candidate.get('section') not in ('case_law','statutes','procedural_rules','local_rules'):return None
         except (ValueError,TypeError,KeyError):return None
         receipt['decision']='include'
     elif kind in ('judge','clerk'):
         receipt.update(decision='include_directory',candidate=None)
-        records=_base_records(conn,config)
-        for requirement in report.requirements(conn,config).values():
-            record=requirement['finding']
-            if record['kind']=='source_inventory':records[record['key']]=record
-        # Include prior derived projections from this run, not only the baseline.
-        for done in w.accepted(conn,config).values():
-            if done['task']['kind']=='publication_mapping':
-                for record in done['receipt']['inventories']+done['receipt']['personnel']:records[record['key']]=record
+        if rosters is None:
+            if decisions is None:decisions=w.accepted(conn,config)
+            rosters=_mapping_rosters(conn,config,decisions,report.requirements(conn,config))
         scope=(supplied or {}).get('scope') or _scope(finding)
         if req.get('directory_reuse'):
             proof=req['directory_reuse']
@@ -184,11 +220,11 @@ def mapping(conn, config, task, *, supplied=None):
             if set(scope)!={'counties','court_ids'} or any(not isinstance(scope[k],list) or any(not isinstance(x,str) or not x for x in scope[k]) for k in scope):
                 raise ValueError('Scope needs explicit counties and court_ids lists')
             if not scope['counties'] and not scope['court_ids']:raise ValueError('Personnel scope cannot be empty')
-            choices=scope_choices(config)
+            choices=scopes if scopes is not None else scope_choices(config)
             if set(scope['counties'])-set(choices['counties']) or set(scope['court_ids'])-set(choices['court_ids']):
                 if from_fields:return None  # Source labels may need an explicit taxonomy choice.
                 raise ValueError('Choose only the supported county and court IDs supplied on the card')
-        inventories=_inventory(finding,scope,records)
+        inventories=_inventory(finding,scope,rosters)
         if inventories is None:return None
         receipt['inventories']=inventories
     elif kind=='source_inventory':
@@ -198,7 +234,8 @@ def mapping(conn, config, task, *, supplied=None):
         receipt.update(decision='exclude',candidate=None,
                        reason='This typed source-conflict record remains in research evidence; it is not a separately reviewed legal-change candidate.')
     else:return None
-    report.validate_decision(conn,config,task,receipt)
+    report.validate_decision(conn,config,task,receipt,index=index,
+                             directory_values=directory_values,directory_hashes=directory_hashes)
     return receipt
 
 
@@ -239,19 +276,20 @@ def _accept(run_dir, task, receipt, policy):
     config=w.load(run_dir)
     with w.locked(config),h.database(config['database']) as conn:
         intent=dict(kind='publication_derivation_intent',packet_sha256=task['packet_sha256'],receipt_sha256=h.sha(receipt),policy=policy)
-        if intent not in w.events(conn,config):w.record(conn,config,intent)
+        if intent not in w.events(conn,config,kinds=(intent['kind'],)):w.record(conn,config,intent)
     result=w.submit(run_dir,task['packet_path'],path)
     with w.locked(config),h.database(config['database']) as conn:
         event=dict(kind='publication_derivation',packet_sha256=task['packet_sha256'],
                    receipt_sha256=h.sha(receipt),policy=policy)
-        if event not in w.events(conn,config):w.record(conn,config,event)
+        if event not in w.events(conn,config,kinds=(event['kind'],)):w.record(conn,config,event)
     return result
 
 
 def recover_derivations(run_dir):
     config=w.load(run_dir)
     with w.locked(config),h.database(config['database']) as conn:
-        events=w.events(conn,config);accepted=w.accepted(conn,config)
+        events=w.events(conn,config,kinds=('publication_derivation_intent','publication_derivation'))
+        accepted=w.accepted(conn,config)
         for intent in events:
             if intent['kind']!='publication_derivation_intent':continue
             decision=accepted.get(intent['packet_sha256'])
@@ -260,27 +298,183 @@ def recover_derivations(run_dir):
             if completed not in events:w.record(conn,config,completed);events.append(completed)
 
 
-def _project(run_dir,state):
+def _project(run_dir, state):
+    config = w.load(run_dir)
+    task = w.read(state['packet'])
+    with w.locked(config), h.database(config['database']) as conn:
+        return _project_locked(conn, config, state, task)
+
+
+def _project_locked(conn, config, state, task, *, inline=False):
     from flwu import compact_review as compact
-    config=w.load(run_dir);task=w.read(state['packet'])
-    with w.locked(config),h.database(config['database']) as conn:
-        return dict(state,**compact.project(conn,config,task),review_mode='short_answer')
+
+    if inline:
+        from flwu import publication_mapping_batch
+        batch = publication_mapping_batch.issue(conn,config,state,task)
+        if batch is not None:return batch
+    bundle = compact.prepare(conn,task,config)
+    projected = dict(state,**compact.project(conn,config,task,prepared=bundle),review_mode='short_answer')
+    if not inline:
+        return projected
+    from flwu.review_transport import issue
+    individual = issue(conn,config,task,projected,bundle)
+    from flwu import publication_verification_batch
+    return publication_verification_batch.issue(conn,config,state,task,individual['command']) or individual
 
 
-def rehearse_mappings(conn, config, queue):
-    """Collect projection defects against one SQLite read snapshot before any submission."""
-    from flwu import workflow_report as report
+def rehearse_mappings(conn, config, queue, *, checkpoints=None):
+    """Check the current projection snapshot before saving any ready mappings."""
+    from flwu import directory_reuse, workflow_report as report
+    from flwu.evidence_binding import AcquisitionIndex
     failures = []
+    ready = []
+    prefix_only = checkpoints is not None
     done = w.accepted(conn, config)
-    for task in report.tasks(conn, config, queue):
-        if task['kind'] != 'publication_mapping' or task['packet_sha256'] in done:
+    rosters = _mapping_rosters(conn, config, done, report.requirements(conn, config))
+    scopes = scope_choices(config)
+    index = AcquisitionIndex(conn, config['registry']['stream'])
+    directory_values = directory_reuse.supplements(conn, config)
+    directory_hashes = {}
+    for task in report.tasks(conn, config, queue, directory_values=directory_values, directory_hashes=directory_hashes):
+        if task['packet_sha256'] in done:
             continue
+        if task['kind'] != 'publication_mapping':
+            if prefix_only:break
+            continue
+        if prefix_only and task['packet_sha256'] in checkpoints:
+            break
         try:
-            mapping(conn, config, task)
+            receipt = mapping(conn, config, task, decisions=done, rosters=rosters, index=index,
+                              scopes=scopes, directory_values=directory_values, directory_hashes=directory_hashes)
         except (ValueError, KeyError, TypeError) as exc:
             failures.append((task['identity'], str(exc)))
+            if prefix_only:break
+            continue
+        if prefix_only:
+            if receipt is None:break
+            ready.append((task, receipt))
+            for record in receipt['inventories'] + receipt['personnel']:
+                rosters[record['key']] = record
     if failures:
         raise ValueError('Projection rehearsal failed: ' + '; '.join(f'{key}: {error}' for key, error in failures))
+    return ready
+
+
+def _save_projected_decision(conn, config, task, receipt, validation, checkpoints):
+    w.materialize(config, task)
+    folder = Path(task['packet_path']).parent
+    digest = h.sha(receipt)
+    w.write(folder/('derived-'+digest+'.json'), receipt, immutable=True)
+    intent = dict(packet_sha256=task['packet_sha256'], receipt_sha256=digest,
+                  policy='reviewed-data-projection-v1')
+    w.record(conn, config, dict(kind='publication_derivation_intent', **intent))
+    w.record(conn, config, dict(kind='submission', task=task, receipt=receipt))
+    w.save_decision(conn, config, task, receipt, validation, checkpoints=checkpoints)
+    w.record(conn, config, dict(kind='publication_derivation', **intent))
+
+
+def _project_mapping_prefix(conn, config, first):
+    """Save routine mappings against the same locked inputs that selected first."""
+    from flwu.workflow_short import unresolved
+
+    version = conn.execute('PRAGMA data_version').fetchone()[0]
+    queue = w.latest_queue(conn, config)
+    checkpoints = unresolved(conn, config)
+    directory_hashes = w.projection_hashes(config['directories'])
+    conn.execute('BEGIN')
+    try:
+        ready = rehearse_mappings(conn, config, queue, checkpoints=checkpoints)
+    finally:
+        conn.rollback()
+    if ready and ready[0][0] != first:
+        raise ValueError('Publication mapping inputs changed; request the current task')
+    w.verify_projections({'projection_hashes': directory_hashes})
+    for task, receipt in ready:
+        if conn.execute('PRAGMA data_version').fetchone()[0] != version:
+            raise ValueError('Publication evidence changed during mapping; request the current task')
+        validation = dict(validated='publication_mapping', version=task['inputs']['version'])
+        _save_projected_decision(conn, config, task, receipt, validation, checkpoints)
+    return bool(ready)
+
+
+def _project_directory_prefix(conn, config, first, checkpoints):
+    """Project the ready directory prefix against one current report snapshot."""
+    from flwu import workflow_directory as dirs
+
+    version = conn.execute('PRAGMA data_version').fetchone()[0]
+    directory_hashes = w.projection_hashes(config['directories'])
+    queue = w.latest_queue(conn, config)
+    done = w.accepted(conn, config)
+    ready = []
+    conn.execute('BEGIN')
+    try:
+        for task in w.tasks(conn, config, queue):
+            if task['packet_sha256'] in done:
+                continue
+            if not ready and task != first:
+                raise ValueError('Directory inputs changed; request the current task')
+            if task['kind'] not in ('directory_review', 'directory_removal'):
+                break
+            if task['packet_sha256'] in checkpoints:
+                break
+            receipt = directory(task)
+            if receipt is None:
+                break
+            validation = dirs.validate_decision(conn, config, task, receipt)
+            ready.append((task, receipt, validation))
+    finally:
+        conn.rollback()
+    w.verify_projections({'projection_hashes': directory_hashes})
+    for task, receipt, validation in ready:
+        if conn.execute('PRAGMA data_version').fetchone()[0] != version:
+            raise ValueError('Publication evidence changed during directory projection; request the current task')
+        _save_projected_decision(conn, config, task, receipt, validation, checkpoints)
+    return bool(ready)
+
+
+def _project_roster_prefix(conn, config, first, checkpoints):
+    """Validate the exact prepared memberships using one acquisition index."""
+    from flwu import workflow_release as release
+    from flwu.evidence_binding import AcquisitionIndex
+
+    version = conn.execute('PRAGMA data_version').fetchone()[0]
+    capture = first['inputs']['capture_id']
+    prepared = next(e for e in w.events(conn, config, kinds=('report_prepared',))
+                    if e['capture_id'] == capture)
+    w.verify_projections(prepared)
+    manifest = w.read(prepared['acceptance_template'])
+    done = w.accepted(conn, config)
+    removals = {r['person_id']: r for e in done.values()
+                if e['task']['kind'] == 'publication_mapping' for r in e['receipt']['removals']}
+    ready = []
+    conn.execute('BEGIN')
+    try:
+        index = AcquisitionIndex(conn, config['registry']['stream'])
+        for task in release.roster_tasks(config, prepared, manifest):
+            if task['packet_sha256'] in done:
+                continue
+            if not ready and task != first:
+                raise ValueError('Roster inputs changed; request the current task')
+            if task['packet_sha256'] in checkpoints:
+                break
+            receipt = copy.deepcopy(task['receipt_template'])
+            receipt['reason'] = ('Code reconciled the exact named inventory with reviewed personnel '
+                                 'projections and explicitly cited removals; unchanged members are retained.')
+            for removal in receipt.get('removals', []):
+                reviewed = removals.get('person-'+removal['id'])
+                if reviewed is None:
+                    raise ValueError('Roster departure lacks an explicit reviewed removal decision')
+                removal.update(reason=reviewed['reason'], citations=copy.deepcopy(reviewed['citations']))
+            validation = release.validate_decision(conn, config, task, receipt, index=index)
+            ready.append((task, receipt, validation))
+    finally:
+        conn.rollback()
+    w.verify_projections(prepared)
+    for task, receipt, validation in ready:
+        if conn.execute('PRAGMA data_version').fetchone()[0] != version:
+            raise ValueError('Publication evidence changed during roster projection; request the current task')
+        _save_projected_decision(conn, config, task, receipt, validation, checkpoints)
+    return bool(ready)
 
 
 def advance(run_dir, *, inline=False):
@@ -289,10 +483,11 @@ def advance(run_dir, *, inline=False):
     recover_derivations(run_dir)
     rehearsed = False
     for _ in range(10000):
-        state=w.inspect(run_dir,emit=True,inline=inline);kind=state['phase']
-        if kind in KINDS:
-            config=w.load(run_dir);task=w.read(state['packet']);receipt=None
-            with h.database(config['database']) as conn:
+        config=w.load(run_dir)
+        with w.locked(config), h.database(config['database']) as conn:
+            state=w.inspect_locked(conn,config,emit=True,inline=inline);kind=state['phase']
+            if kind in KINDS:
+                task=w.read(state['packet']);receipt=None
                 from flwu.workflow_short import unresolved
                 checkpoint=unresolved(conn,config).get(task['packet_sha256'])
                 if checkpoint:
@@ -302,6 +497,10 @@ def advance(run_dir, *, inline=False):
                                 retry_command=checked_command(config,'retry',packet=task['packet_path']),
                                 next_instruction='Use retry only when a substantively corrected answer is available. Do not poll or repeat an unresolved answer.'))
                 if kind=='publication_mapping':
+                    if config['mode'] == 'publish' and w.review_protocol(conn, config) >= 2:
+                        if _project_mapping_prefix(conn, config, task):
+                            continue
+                        return _project_locked(conn, config, state, task, inline=inline)
                     if not rehearsed and w.review_protocol(conn, config) >= 2:
                         conn.execute('BEGIN')
                         try:
@@ -310,22 +509,22 @@ def advance(run_dir, *, inline=False):
                             conn.rollback()
                         rehearsed = True
                     receipt=mapping(conn,config,task)
-                elif kind in ('directory_review','directory_removal'):receipt=directory(task)
+                elif kind in ('directory_review','directory_removal'):
+                    receipt=directory(task)
+                    if receipt is not None and _project_directory_prefix(
+                            conn, config, task, unresolved(conn, config)):
+                        continue
                 elif kind == 'publication_acceptance' and 'campaign' in task['inputs']:
                     receipt = copy.deepcopy(task['receipt_template'])
                     receipt.update(reviewer='Saved item verification results',
                                    legal_review='The saved campaign results cover this exact candidate and its reviewed directory changes.',
                                    visual_review='Automated review build and public-data checks passed.')
                 elif kind=='roster_review':
-                    receipt=copy.deepcopy(task['receipt_template'])
-                    receipt['reason']='Code reconciled the exact named inventory with reviewed personnel projections and explicitly cited removals; unchanged members are retained.'
-                    removals={r['person_id']:r for e in w.accepted(conn,config).values()
-                              if e['task']['kind']=='publication_mapping' for r in e['receipt']['removals']}
-                    for removal in receipt.get('removals',[]):
-                        reviewed=removals.get('person-'+removal['id'])
-                        if reviewed is None:raise ValueError('Roster departure lacks an explicit reviewed removal decision')
-                        removal.update(reason=reviewed['reason'],citations=copy.deepcopy(reviewed['citations']))
-            if receipt is None:return _project(run_dir,state)
+                    if _project_roster_prefix(conn, config, task, unresolved(conn, config)):
+                        continue
+                if receipt is None:
+                    return _project_locked(conn,config,state,task,inline=inline)
+        if kind in KINDS:
             _accept(run_dir,task,receipt,'reviewed-data-projection-v1');continue
         if kind=='prepare_report':report.prepare(run_dir);continue
         if kind=='refresh_directory':dirs.refresh(run_dir);continue
@@ -333,7 +532,7 @@ def advance(run_dir, *, inline=False):
         if kind=='ready_for_publication':
             config=w.load(run_dir)
             with h.database(config['database']) as conn:
-                prepared=next(e for e in reversed(w.events(conn,config)) if e['kind']=='report_prepared' and e['capture_id']==state['capture_id'])
+                prepared=next(e for e in reversed(w.events(conn,config,kinds=('report_prepared',))) if e['capture_id']==state['capture_id'])
                 h.finalize(conn,prepared['capture_id'],Path(prepared['report']),'Content approved through the bound compact publication review; deterministic transfer checks retained.')
             continue
         if kind=='export_publication':release.export(run_dir);continue
@@ -342,7 +541,7 @@ def advance(run_dir, *, inline=False):
             config=w.load(run_dir)
             state['command']=w.command(config,'workflow','release','--run-dir',str(Path(run_dir).resolve()),'--execute','--merge','--wait')
             with h.database(config['database']) as conn:
-                checkpoint=next((e for e in reversed(w.events(conn,config)) if e['kind']=='release_execution_checkpoint'),None)
+                checkpoint=next((e for e in reversed(w.events(conn,config,kinds=('release_execution_checkpoint',)))),None)
             if checkpoint:
                 state['release_checkpoint']=checkpoint['result']
                 if checkpoint['result']['phase']=='release_failed' or checkpoint['result'].get('wait_expired'):
@@ -375,13 +574,18 @@ def prepare_card(conn,task,config=None):
         if finding['kind'] in ('judge','clerk'):
             template['scope']=dict(counties=[],court_ids=[])
             card['scope_choices']=scope_choices(config)
-            card['question']='This new reviewed person lacks explicit roster scope. State supported counties/court_ids once, or choose unresolved. Include_directory is not legal news and does not remove a predecessor.'
-            card['choices']=['include_directory','unresolved']
+            card['question']='State the supported counties and court IDs for this person. Exclude the finding if the acquired evidence supports a reason to omit the proposed directory entry. Leave scope empty for an exclusion.'
+            card['choices']=['include_directory','exclude','unresolved']
         else:
             template['candidate']=None
             card['question']='Supply missing publication meaning/metadata for this reviewed finding, or exclude it with a supported reason. Code will copy the evidence and create the mapping.'
             card['choices']=['include','exclude','unresolved']
             card['candidate_fields']='For include: section (statutes/procedural_rules/local_rules), title, summary, publication_date/effective_date (actual stated dates or null), legal_status. change_analysis: material=true, previous_requirement, current_requirement, practical_effect, basis_quote (exact supplied passage substring). A baseline or source discrepancy alone is not an amendment. Do not invent dates or a prior requirement.'
+            if finding['kind'] == 'opinion':
+                card['candidate_fields'] = ('Use the supplied opinion candidate and retain its reviewed fields. '
+                    'For a revised or withdrawn decision identify the supported in-period event date. '
+                    'Keep the original disposition and any separate status event distinct.')
+                card['opinion_candidate'] = task['receipt_template']['candidate']
     elif kind=='directory_review':
         data=task['inputs'];template.update(targets=[],assignment_updates=[])
         card.update(question='Resolve only this personnel identity/scope or county-specific assignment. Code already owns contacts and preservation of untouched values.',
@@ -501,7 +705,11 @@ def compile_card(task,bundle,answer):
         return dict(reviewer=reviewer, results=[by_binding[item_digest(item)] for item in items])
     if kind=='publication_mapping':
         if task['inputs']['finding']['kind'] in ('judge','clerk'):
-            if answer['decision']!='include_directory':raise ValueError('Choose include_directory or unresolved')
+            if answer['decision']=='exclude':
+                if answer['scope'] != dict(counties=[],court_ids=[]):
+                    raise ValueError('Directory exclusion requires empty scope')
+                return dict(receipt,decision='exclude')
+            if answer['decision']!='include_directory':raise ValueError('Choose include_directory, exclude or unresolved')
             # Compiled in the caller with its database-bound baseline context.
             return dict(_person_scope=answer['scope'],_reason=answer['reason'])
         if answer['decision'] not in ('include','exclude'):raise ValueError('Choose include, exclude or unresolved')

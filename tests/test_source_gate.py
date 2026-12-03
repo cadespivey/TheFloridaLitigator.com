@@ -402,6 +402,12 @@ def test_queue_indexes_latest_prior_findings_once_for_all_sources(env):
                  payload={'status':'incomplete','contract':{},'checks':[],'drafts':[],
                           'findings':[{'key':'same-judge','kind':'judge','facts':{'phone':str(n)},'citations':[cite,cite]}]},
                  artifacts={digest:raw})
+    h.record(c, stream='research', mode='manual_research', scope={'profile': 'test'},
+             run_id='workflow-report:fixture:unfinalized',
+             payload={'status': 'ready_for_review', 'contract': {}, 'checks': [], 'drafts': [],
+                      'findings': [{'key': 'same-judge', 'kind': 'judge',
+                                    'facts': {'phone': 'draft'}, 'citations': [cite]}]},
+             artifacts={})
     acquire(env,'indexed')
     queries=[];c.set_trace_callback(queries.append)
     written=g.write_queue(c,r,tmp/'indexed-queue')

@@ -1,13 +1,14 @@
 """Observed GitHub release and live current-data checkpoints."""
 from __future__ import annotations
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
 import subprocess
 import shlex
 import urllib.request
-from flwu import workflow as w, history as h
+from flwu import derived_cache, workflow as w, history as h
 
 MAX_PUBLICATION_BYTES=64*1024*1024
 
@@ -29,8 +30,9 @@ def github_file(config,endpoint):
     if (data.get('encoding')!='none' or data.get('content')!='' or type(size) is not int
         or not 0<size<=32*1024*1024):
         raise ValueError('Unsupported GitHub file response or size')
-    # Use the same endpoint and immutable ref, never an API-supplied download URL.
-    result=subprocess.run(['gh','api','-H','Accept: application/vnd.github.raw+json',endpoint],
+    # The v3 raw media type preserves the committed bytes of JSON files.
+    # Keep the same endpoint and immutable ref used for the metadata.
+    result=subprocess.run(['gh','api','-H','Accept: application/vnd.github.v3.raw',endpoint],
                           cwd=config['checkout'],capture_output=True,timeout=90)
     if result.returncode:
         raise ValueError('GitHub verification failed: '+result.stderr.decode(errors='replace').strip())
@@ -51,20 +53,38 @@ def fetch_json(url):
     return json.loads(fetch_bytes(url))
 
 
+def release_checkout(config):
+    """Use this run's prepared Git worktree when it shares the pinned repo."""
+    pinned = Path(config['checkout']).resolve()
+    worktree = Path(config['run_dir'])/'workflow'/'release-checkout'
+    if not worktree.exists():
+        return pinned
+    if worktree.is_symlink() or not (worktree/'.git').is_file():
+        raise ValueError('The prepared release checkout must be a linked Git worktree')
+    args = ['git','rev-parse','--path-format=absolute','--git-common-dir']
+    common = [subprocess.check_output(args,cwd=root,text=True).strip()
+              for root in (pinned,worktree)]
+    if common[0]!=common[1]:
+        raise ValueError('The release worktree belongs to a different Git repository')
+    return worktree.resolve()
+
+
 def plan(run_dir):
     """Persist a release branch and exact file list before external Git steps."""
     config=w.load(run_dir)
     with w.locked(config),h.database(config['database']) as conn:
-        integrated=next((e for e in reversed(w.events(conn,config)) if e['kind']=='publication_integrated'),None)
+        integrated=next(iter(reversed(w.events(conn,config,kinds=('publication_integrated',)))),None)
         if not integrated:raise ValueError('Integrate the publication before preparing its Git release')
-        saved=next((e for e in reversed(w.events(conn,config)) if e['kind']=='git_release_plan' and e['identity']==integrated['identity']),None)
+        saved=next((e for e in reversed(w.events(conn,config,kinds=('git_release_plan',)))
+                    if e['identity']==integrated['identity']),None)
         if saved:return saved
-        root=Path(config['checkout']);paths=[]
+        pinned=Path(config['checkout']).resolve();paths=[]
         for item in integrated['files']:
             path=Path(item['destination']).resolve()
             if h.sha(path.read_bytes())!=item['sha256']:raise ValueError('Integrated publication file changed')
-            try:paths.append(str(path.relative_to(root)))
+            try:paths.append(str(path.relative_to(pinned)))
             except ValueError:raise ValueError('Publication files must reside in the selected release checkout') from None
+        root=release_checkout(config)
         head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
         branch='publish/flwu-'+integrated['identity'][:16]
         event=dict(kind='git_release_plan',identity=integrated['identity'],checkout=str(root),base_commit=head,
@@ -79,34 +99,96 @@ def plan(run_dir):
         return event
 
 
+# Only delivery observations can follow a frozen candidate without rechecking
+# the edition. New research, corrections and unrecognized events take the full path.
+DELIVERY_EVENTS = ('release_manifest', 'git_release_plan', 'release_branch_pushed',
+                   'release_execution_authorized', 'release_execution_checkpoint',
+                   'release_observed', 'deployment_verified')
+
+
+def _release_basis(conn):
+    from flwu.workflow_release import verification_policy
+    return dict(publication=derived_cache.dependencies(conn, ()),
+                code=derived_cache.policy(), verification=verification_policy())
+
+
+def _release_current(conn, config, manifest):
+    if manifest['basis'] != _release_basis(conn):
+        return False
+    marks = ','.join('?' for _ in DELIVERY_EVENTS)
+    changed = conn.execute(
+        'SELECT 1 FROM captures WHERE seq>? AND (stream<>? OR '
+        "coalesce(json_extract(payload,'$.workflow.kind'),'') NOT IN (" + marks + ')) LIMIT 1',
+        (manifest['after_seq'], w.stream(config), *DELIVERY_EVENTS),
+    ).fetchone()
+    return changed is None
+
+
+def _approved_files(conn, config):
+    previous = w.events(conn, config, kinds=('release_manifest',))
+    if previous and _release_current(conn, config, previous[-1]):
+        manifest = previous[-1]
+    else:
+        # Bind to the database snapshot preceding inspection. A concurrent
+        # acquisition during inspection cannot be stamped as already checked.
+        seq = conn.execute('SELECT coalesce(max(seq),0) FROM captures').fetchone()[0]
+        basis = _release_basis(conn)
+        state = w.inspect_locked(conn, config)
+        if state['phase'] not in ('release_required','merge_required','deployment_verification','publication_complete'):
+            raise ValueError('Integrate the current accepted publication bundle first')
+        integrated = next(e for e in reversed(w.events(conn, config, kinds=('publication_integrated',)))
+                          if e['identity'] == state['build_identity'])
+        manifest = dict(kind='release_manifest', identity=integrated['identity'], files=integrated['files'],
+                        basis=basis, after_seq=seq)
+        if _release_current(conn, config, manifest):
+            w.record(conn, config, manifest)
+        else:
+            raise ValueError('Publication inputs changed during release validation. Resume the release.')
+    # Check local bytes even on a repeated CI poll. A changed export can never
+    # become the reference for what the live site should contain.
+    for item in manifest['files']:
+        for key in ('source', 'destination'):
+            path = Path(item[key])
+            if not path.is_file() or h.sha(path.read_bytes()) != item['sha256']:
+                raise ValueError('Integrated publication file changed; reconcile before release')
+    return manifest
+
+
 def verify(run_dir,pr_number,run_id=None):
     if not isinstance(pr_number,int) or pr_number<=0:raise ValueError('A positive --pr number is required')
     config=w.load(run_dir)
     if config['mode']!='publish':raise ValueError('Deployment verification requires publish mode')
     with w.locked(config),h.database(config['database']) as conn:
-        state = w.inspect_locked(conn, config)
-        if state['phase'] not in ('release_required','merge_required','deployment_verification','publication_complete'):
-            raise ValueError('Integrate the current accepted publication bundle first')
-        integrated=next(e for e in reversed(w.events(conn,config,kinds=('publication_integrated',))) if e['identity']==state['build_identity'])
+        integrated = _approved_files(conn, config)
         repo=github(config,'repo','view','--json','nameWithOwner')['nameWithOwner']
         pr=github(config,'pr','view',str(pr_number),'--json','number,state,url,headRefOid,mergeCommit,baseRefName')
         if pr['baseRefName']!='main':raise ValueError('Release PR must target main')
         commit=pr['mergeCommit']['oid'] if pr.get('mergeCommit') else pr['headRefOid']
         bundle_sha256=h.sha(integrated['files'])
-        prior=next((e for e in reversed(w.events(conn,config)) if e['kind']=='release_observed'
-                    and e['identity']==integrated['identity'] and e['pr']==pr_number
-                    and e['commit']==commit and e.get('bundle_sha256')==bundle_sha256),None)
+        prior=next((e for e in reversed(w.events(conn,config,kinds=('release_observed',)))
+                    if e['identity']==integrated['identity'] and e['pr']==pr_number
+                    and e.get('repository')==repo and e['commit']==commit and e.get('bundle_sha256')==bundle_sha256),None)
         # Commit-pinned remote bytes are immutable. Reuse that exact proof during
         # CI waits; a new head/merge commit or bundle must be checked afresh.
-        for item in ([] if prior else integrated['files']):
-            path=Path(item['destination']).resolve()
-            try:relative=str(path.relative_to(Path(config['checkout']).resolve()))
-            except ValueError:raise ValueError('Integrated publication destination is outside the release checkout') from None
-            raw=github_file(config,f'repos/{repo}/contents/{relative}?ref={commit}')
-            if h.sha(raw)!=item['sha256']:
-                raise ValueError('Release commit does not contain the exact integrated publication files')
+        if not prior:
+            root = Path(config['checkout']).resolve()
+            def verify_file(item):
+                path = Path(item['destination']).resolve()
+                try:
+                    relative = path.relative_to(root).as_posix()
+                except ValueError:
+                    raise ValueError('Integrated publication destination is outside the release checkout') from None
+                raw = github_file(config, f'repos/{repo}/contents/{relative}?ref={commit}')
+                if h.sha(raw) != item['sha256']:
+                    raise ValueError('Release commit does not contain the exact integrated publication files')
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for _ in pool.map(verify_file, integrated['files']):
+                    pass
         observation=dict(kind='release_observed',identity=integrated['identity'],repository=repo,
                          pr=pr_number,url=pr['url'],state=pr['state'],commit=commit,bundle_sha256=bundle_sha256)
+        if not _release_current(conn, config, integrated):
+            raise ValueError('Publication inputs changed during commit verification. Resume the release.')
         w.record(conn,config,observation)
         if pr['state']!='MERGED':
             return dict(phase='merge_required',complete=False,publication_performed=False,pr=pr['url'])
@@ -128,7 +210,10 @@ def verify(run_dir,pr_number,run_id=None):
         live=json.loads(raw)
         if live.get('preview') is not False:raise ValueError('Live site is not a production archive')
         for item in integrated['files']:
-            expected=w.read(item['source'])
+            raw_source = Path(item['source']).read_bytes()
+            if h.sha(raw_source) != item['sha256']:
+                raise ValueError('Release export changed during live verification')
+            expected = json.loads(raw_source)
             if 'sections' in expected:
                 matches=[v for v in live.get('issues',[]) if v.get('id')==expected['id']]
             else:
@@ -145,5 +230,7 @@ def verify(run_dir,pr_number,run_id=None):
         event=dict(kind='deployment_verified',identity=integrated['identity'],repository=repo,pr=pr_number,
                    commit=commit,run_id=run_id,run_url=run['url'],site=origin,archive=name,
                    live_data_sha256=h.sha(live),verified_at=h.now())
+        if not _release_current(conn, config, integrated):
+            raise ValueError('Publication inputs changed during live verification. Resume the release.')
         w.record(conn,config,event)
         return dict(phase='publication_complete',complete=True,publication_performed=True,**{k:event[k] for k in ('commit','run_url','site')})

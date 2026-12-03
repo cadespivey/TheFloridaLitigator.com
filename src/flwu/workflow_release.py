@@ -12,7 +12,7 @@ from flwu.research import validate_person_identity
 
 def built(conn,config,prepared,directories):
     identity=h.sha([prepared,directories])
-    return next((e for e in reversed(w.events(conn,config)) if e['kind']=='site_built' and e['identity']==identity),None)
+    return next((e for e in reversed(w.events(conn,config,kinds=('site_built',))) if e['identity']==identity),None)
 
 
 VERIFIER_POLICY = 'flwu-final-items-v1'
@@ -29,6 +29,38 @@ def verification_policy():
     inputs = [package/name for name in ('workflow_release.py', 'publication_driver.py', 'publication_acceptance.py')]
     inputs.extend(rules/name for name in ('release-and-recovery.md', 'review-rules.md'))
     return h.sha([VERIFIER_POLICY, {path.name: h.sha(path.read_bytes()) for path in inputs}])
+
+
+def deployed_directory_baseline(conn, config):
+    """Reuse directory rows only from the exact previously deployed issue."""
+    prior = config.get('baseline_capture')
+    archive = config.get('archive')
+    if not prior or not archive or h.invalidation(conn, prior):
+        return {}
+    owner = conn.execute(
+        "SELECT json_extract(payload,'$.workflow_report.contract_sha256') "
+        "FROM captures WHERE capture_id=?", (prior,)).fetchone()
+    if not owner or not owner[0]:
+        return {}
+    filename = 'update-' + prior[:20] + '.json'
+    try:
+        raw = (Path(archive)/filename).read_bytes()
+    except OSError:
+        return {}
+    events = [json.loads(row[0]) for row in conn.execute(
+        "SELECT json_extract(payload,'$.workflow') FROM captures WHERE stream=? "
+        "AND json_extract(payload,'$.workflow.kind') IN ('publication_integrated','deployment_verified')",
+        ('workflow:'+owner[0],))]
+    deployed = {event['identity'] for event in events if event['kind']=='deployment_verified'}
+    digest = h.sha(raw)
+    if not any(Path(item['destination']).name==filename and item['sha256']==digest
+               for event in events if event['kind']=='publication_integrated' and event['identity'] in deployed
+               for item in event['files']):
+        return {}
+    issue = json.loads(raw)
+    if issue['provenance']['capture_id'] != prior:
+        return {}
+    return {person['id']: person for person in issue['directory']}
 
 
 def verification_items(conn, config, prepared, directories, manifest):
@@ -50,10 +82,11 @@ def verification_items(conn, config, prepared, directories, manifest):
             hashes = dict.fromkeys(c['text_sha256'] for c in finding['citations'])
             article['readings'] = [source_gate.blob(conn, digest).decode('utf-8') for digest in hashes]
         items.append(article)
-    decisions = {h.sha(e['receipt']): e for e in w.accepted(conn, config).values()
-                 if e['task']['kind'] in ('directory_review', 'directory_removal')}
+    from flwu.workflow_directory import DIRECTORY_TASKS
+    decisions = {h.sha(e['receipt']): e for e in w.accepted(conn, config, task_kinds=DIRECTORY_TASKS).values()}
     represented = set()
     public_people = {person['id']: person for person in issue['directory']}
+    baseline_people = deployed_directory_baseline(conn, config)
     for change in w.read(directories['audit']):
         if change['before'] == change['after']:
             continue
@@ -65,14 +98,17 @@ def verification_items(conn, config, prepared, directories, manifest):
         # Preserve all source, contact and identity evidence in the item binding.
         if (change.get('after') or {}).get('source_observation', {}).get('capture_id') == prepared['capture_id']:
             change = dict(change, after={k: v for k,v in change['after'].items() if k != 'source_observation'})
+        evidence = (task['inputs']['removal']['citations'] if task['kind'] == 'directory_removal'
+                    else finding.get('citations', []) + decision['receipt'].get('identity_citations', []))
         items.append(dict(kind='directory', key=[change['path'], task['identity']],
-                          change=change, public=public_people.get(task['identity']), evidence=finding.get('citations', []) +
-                          decision['receipt'].get('identity_citations', []),
+                          change=change, public=public_people.get(task['identity']), evidence=evidence,
                           source=task['inputs'].get('source_assignment'),
                           matches=task['inputs'].get('possible_matches', [])))
     for disposition in manifest['dispositions']:
         key = disposition['candidate_key']
         if disposition['decision'] != 'include_directory' or key in represented:
+            continue
+        if public_people[key] == baseline_people.get(key):
             continue
         items.append(dict(kind='directory', key=key, public=public_people[key],
                           change=dict(after=public_people[key]), evidence=findings[key]['citations'],
@@ -99,7 +135,7 @@ def checked_batch(task, receipt):
     return expected
 
 
-def campaign(conn, config, prepared, directories, build, manifest, decisions):
+def campaign_items(conn, config, prepared, directories, manifest, decisions):
     items = verification_items(conn, config, prepared, directories, manifest)
     saved = {}
     reviewed_here = set()
@@ -129,6 +165,10 @@ def campaign(conn, config, prepared, directories, build, manifest, decisions):
             for digest, result in zip(checked_batch(task, entry['receipt']), entry['receipt']['results']):
                 saved[digest] = h.sha([entry['receipt']['reviewer'], result])
                 if task['inputs']['capture_id'] == prepared['capture_id']:reviewed_here.add(digest)
+    return items, saved, reviewed_here
+
+
+def verification_packets(config, prepared, build, items, saved):
     batch = []
     size = 0
     for item in items:
@@ -136,15 +176,28 @@ def campaign(conn, config, prepared, directories, build, manifest, decisions):
             continue
         length = len(h.canonical(item))
         if batch and (len(batch) == MAX_BATCH_ITEMS or size + length > MAX_BATCH_CHARACTERS):
-            break
+            yield verification_packet(config, prepared, build, batch)
+            batch = []
+            size = 0
         batch.append(item)
         size += length
     if batch:
-        data = dict(items=batch, policy=verification_policy(), build_identity=build['identity'],
-                    capture_id=prepared['capture_id'], site=build['site'])
-        return w.packet(config, 'publication_verification', prepared['capture_id'], data,
-                        dict(reviewer='', results=[]),
-                        'Verify each final item against its evidence. Report a named defect or unresolved evidence before acceptance.')
+        yield verification_packet(config, prepared, build, batch)
+
+
+def verification_packet(config, prepared, build, batch):
+    data = dict(items=batch, policy=verification_policy(), build_identity=build['identity'],
+                capture_id=prepared['capture_id'], site=build['site'])
+    return w.packet(config, 'publication_verification', prepared['capture_id'], data,
+                    dict(reviewer='', results=[]),
+                    'Verify each final item against its evidence. Report a named defect or unresolved evidence before acceptance.')
+
+
+def campaign(conn, config, prepared, directories, build, manifest, decisions):
+    items, saved, reviewed_here = campaign_items(conn, config, prepared, directories, manifest, decisions)
+    packet = next(verification_packets(config, prepared, build, items, saved), None)
+    if packet is not None:
+        return packet
     from flwu import derived_cache
     digests = [item_digest(i) for i in items]
     if len(digests) != len(set(digests)):
@@ -166,20 +219,25 @@ def campaign(conn, config, prepared, directories, build, manifest, decisions):
     return proof
 
 
-def tasks(conn,config,prepared,directories):
-    build=built(conn,config,prepared,directories)
-    if build is None:return
-    verify_build(build)
-    manifest=w.read(prepared['acceptance_template']);done=w.accepted(conn,config)
+def roster_tasks(config, prepared, manifest):
     for roster in manifest['rosters']:
-        task=w.packet(config,'roster_review',roster['inventory_key'],
+        yield w.packet(config,'roster_review',roster['inventory_key'],
                       dict(capture_id=prepared['capture_id'],inventory=roster),roster,
                       'Check named membership and explicit removals against the supplied citations. '
                       'A missing person on a partial page is not evidence of departure.',
                       checks=('Explicit cited roster and supported removal decisions',))
+
+
+def tasks(conn,config,prepared,directories):
+    build=built(conn,config,prepared,directories)
+    if build is None:return
+    verify_build(build)
+    manifest=w.read(prepared['acceptance_template'])
+    done=w.accepted(conn,config,task_kinds=('roster_review','publication_verification','publication_acceptance'))
+    for position, task in enumerate(roster_tasks(config, prepared, manifest)):
         yield task
         if task['packet_sha256'] not in done:return
-        manifest['rosters'][manifest['rosters'].index(roster)]=done[task['packet_sha256']]['receipt']
+        manifest['rosters'][position]=done[task['packet_sha256']]['receipt']
     proof = None
     if w.review_protocol(conn, config) >= 2:
         proof = campaign(conn, config, prepared, directories, build, manifest, done)
@@ -207,7 +265,7 @@ def tasks(conn,config,prepared,directories):
                    checks=('Existing publication acceptance validator must pass',))
 
 
-def validate_decision(conn,config,task,receipt):
+def validate_decision(conn,config,task,receipt,*,index=None):
     if task['kind'] == 'publication_verification':
         return dict(verified=checked_batch(task, receipt))
     if task['kind']=='publication_acceptance':
@@ -225,7 +283,7 @@ def validate_decision(conn,config,task,receipt):
         raise ValueError('Complete the exact roster review template')
     if {(p['id'],p['name']) for p in receipt['people']}!={(p['id'],p['name']) for p in expected['people']} or len(receipt['people'])!=len(expected['people']):
         raise ValueError('Roster review cannot change prepared membership')
-    index=AcquisitionIndex(conn,config['registry']['stream'])
+    if index is None:index=AcquisitionIndex(conn,config['registry']['stream'])
     for person in receipt['people']:
         validate_person_identity(person);index.validate(person['citation'])
     if {(p['id'],p['name']) for p in receipt['removals']}!={(p['id'],p['name']) for p in expected['removals']} or len(receipt['removals'])!=len(expected['removals']):
@@ -242,7 +300,7 @@ def build(run_dir, *, repair=False):
         from flwu.workflow_report import assemble
         queue=w.latest_queue(conn,config,refresh=True)
         _,_,_,fingerprint=assemble(conn,config,queue)
-        prepared=next((e for e in reversed(w.events(conn,config)) if e['kind']=='report_prepared' and e['fingerprint']==fingerprint),None)
+        prepared=next((e for e in reversed(w.events(conn,config,kinds=('report_prepared',))) if e['fingerprint']==fingerprint),None)
         if prepared is None:raise ValueError('Prepare the current report first')
         from flwu.workflow_directory import current
         directories=current(conn,config,prepared)
@@ -283,7 +341,7 @@ def verify_build(build):
 
 
 def require_build_acceptance(conn,config,build):
-    for entry in w.accepted(conn, config).values():
+    for entry in w.accepted(conn, config, task_kinds=('publication_acceptance',)).values():
         task = entry['task']
         if task['kind'] != 'publication_acceptance' or task['inputs'].get('build_identity') != build['identity']:
             continue
@@ -310,21 +368,20 @@ def state(conn,config,prepared,directories,*,emit=False):
     finalized=conn.execute('SELECT 1 FROM finalized_reports WHERE capture_seq=? AND report_sha256=?',
                            (prepared['capture_seq'],h.sha(Path(prepared['report']).read_bytes()))).fetchone()
     if finalized:
-        exported=next((e for e in reversed(w.events(conn,config)) if e['kind']=='publication_bundle'
-                       and e['identity']==build['identity']),None)
+        exported=next((e for e in reversed(w.events(conn,config,kinds=('publication_bundle',))) if e['identity']==build['identity']),None)
         if exported:
             verify_build(dict(site=exported['folder'],hashes=exported['hashes']))
-            integrated=next((e for e in reversed(w.events(conn,config)) if e['kind']=='publication_integrated' and e['identity']==build['identity']),None)
+            integrated=next((e for e in reversed(w.events(conn,config,kinds=('publication_integrated',))) if e['identity']==build['identity']),None)
             if integrated:
                 for item in integrated['files']:
                     target=Path(item['destination'])
                     if not target.is_file() or h.sha(target.read_bytes())!=item['sha256']:
                         raise ValueError('Integrated publication file changed; reconcile before release')
-                deployed=next((e for e in reversed(w.events(conn,config)) if e['kind']=='deployment_verified' and e['identity']==build['identity']),None)
+                deployed=next((e for e in reversed(w.events(conn,config,kinds=('deployment_verified',))) if e['identity']==build['identity']),None)
                 if deployed:
                     return dict(build_identity=build['identity'],phase='publication_complete',complete=True,publication_performed=True,
                                 commit=deployed['commit'],site=deployed['site'],run_url=deployed['run_url'],verified_at=deployed['verified_at'])
-                observed=next((e for e in reversed(w.events(conn,config)) if e['kind']=='release_observed' and e['identity']==build['identity']),None)
+                observed=next((e for e in reversed(w.events(conn,config,kinds=('release_observed',))) if e['identity']==build['identity']),None)
                 if observed:
                     return dict(build_identity=build['identity'],phase='deployment_verification' if observed['state']=='MERGED' else 'merge_required',
                                 complete=False,publication_performed=False,pr=observed['url'],
@@ -349,87 +406,108 @@ def state(conn,config,prepared,directories,*,emit=False):
 
 def export(run_dir):
     """Create a bounded release handoff; do not deploy or overwrite current files."""
+    config = w.load(run_dir)
+    with w.locked(config), h.database(config['database']) as conn:
+        bundle = _export_locked(conn, config)
+        return dict(phase='publication_handoff', complete=False, publication_performed=False,
+                    manifest=bundle['manifest'])
+
+
+def _export_locked(conn, config):
     import shlex
-    config=w.load(run_dir)
-    if config['mode']!='publish' or config.get('trial'):
+    if config['mode'] != 'publish' or config.get('trial'):
         raise ValueError('Only an explicitly initialized publish workflow can export a release bundle')
-    if not config['archive']:raise ValueError('Publish workflow requires an explicit --archive destination at init')
-    with w.locked(config),h.database(config['database']) as conn:
-        from flwu.workflow_report import assemble
-        from flwu.workflow_directory import current
-        queue=w.latest_queue(conn,config,refresh=True)
-        _,_,_,fingerprint=assemble(conn,config,queue)
-        prepared=next((e for e in reversed(w.events(conn,config)) if e['kind']=='report_prepared' and e['fingerprint']==fingerprint),None)
-        if prepared is None:raise ValueError('Prepare the current report first')
-        directories=current(conn,config,prepared)
-        if directories is None:raise ValueError('Refresh current directories first')
-        build=built(conn,config,prepared,directories)
-        if build is None:raise ValueError('Build and review the current site first')
-        verify_build(build)
-        pa.require(conn,prepared['capture_id'],Path(prepared['report']).read_bytes())
-        approval = require_build_acceptance(conn,config,build)
-        existing=next((e for e in reversed(w.events(conn,config)) if e['kind']=='publication_bundle' and e['identity']==build['identity']),None)
-        if existing:
-            verify_build(dict(site=existing['folder'],hashes=existing['hashes']))
-            return dict(phase='publication_handoff',complete=False,publication_performed=False,manifest=existing['manifest'])
-        folder=Path(config['run_dir'])/'workflow'/'release'/build['identity']
-        output=pub.export_capture(config['database'],prepared['capture_id'],folder/'archive')
+    if not config['archive']:
+        raise ValueError('Publish workflow requires an explicit --archive destination at init')
+    from flwu.workflow_report import assemble
+    from flwu.workflow_directory import current
+    queue=w.latest_queue(conn,config,refresh=True)
+    _,_,_,fingerprint=assemble(conn,config,queue)
+    prepared=next((e for e in reversed(w.events(conn,config,kinds=('report_prepared',))) if e['fingerprint']==fingerprint),None)
+    if prepared is None:raise ValueError('Prepare the current report first')
+    directories=current(conn,config,prepared)
+    if directories is None:raise ValueError('Refresh current directories first')
+    build=built(conn,config,prepared,directories)
+    if build is None:raise ValueError('Build and review the current site first')
+    verify_build(build)
+    pa.require(conn,prepared['capture_id'],Path(prepared['report']).read_bytes())
+    approval = require_build_acceptance(conn,config,build)
+    existing=next((e for e in reversed(w.events(conn,config,kinds=('publication_bundle',))) if e['identity']==build['identity']),None)
+    if existing:
+        verify_build(dict(site=existing['folder'],hashes=existing['hashes']))
+        return existing
+    folder=Path(config['run_dir'])/'workflow'/'release'/build['identity']
+    output=pub.export_capture(config['database'],prepared['capture_id'],folder/'archive')
+    if approval:
+        reviewed = approval['reviewed_bytes']
+        w.verify_projections(dict(projection_hashes={prepared['public_preview']: reviewed['issue'],
+                                                     **reviewed['directories']}))
+        frozen = w.read(prepared['public_preview'])
+        final = w.read(output)
+        finalized = conn.execute('SELECT finalized_at,report_sha256 FROM finalized_reports WHERE capture_seq=? ORDER BY seq DESC LIMIT 1',
+                                 (prepared['capture_seq'],)).fetchone()
+        frozen['published_at'] = finalized['finalized_at']
+        frozen['provenance'].update(review_status='finalized', report_sha256=finalized['report_sha256'])
+        del frozen['content_sha256']
+        frozen['content_sha256'] = pub.digest(frozen)
+        if final != frozen:
+            raise ValueError('Export differs from the reviewed issue outside finalized provenance')
+    copies=[dict(source=str(output),destination=str(Path(config['archive'])/Path(output).name),expected_previous_sha256=None)]
+    for source,target in zip(directories['directory_paths'],config['directories']):
         if approval:
-            reviewed = approval['reviewed_bytes']
-            w.verify_projections(dict(projection_hashes={prepared['public_preview']: reviewed['issue'],
-                                                         **reviewed['directories']}))
-            frozen = w.read(prepared['public_preview'])
-            final = w.read(output)
-            finalized = conn.execute('SELECT finalized_at,report_sha256 FROM finalized_reports WHERE capture_seq=? ORDER BY seq DESC LIMIT 1',
-                                     (prepared['capture_seq'],)).fetchone()
-            frozen['published_at'] = finalized['finalized_at']
-            frozen['provenance'].update(review_status='finalized', report_sha256=finalized['report_sha256'])
-            del frozen['content_sha256']
-            frozen['content_sha256'] = pub.digest(frozen)
-            if final != frozen:
-                raise ValueError('Export differs from the reviewed issue outside finalized provenance')
-        copies=[dict(source=str(output),destination=str(Path(config['archive'])/Path(output).name),expected_previous_sha256=None)]
-        for source,target in zip(directories['directory_paths'],config['directories']):
-            if approval:
-                pinned = folder/'directories'/Path(source).name
-                w.write_bytes(pinned, Path(source).read_bytes(), immutable=True)
-                if h.sha(pinned.read_bytes()) != approval['reviewed_bytes']['directories'][source]:
-                    raise ValueError('Released directory bytes differ from verified data')
-                source = str(pinned)
-            copies.append(dict(source=source,destination=target,expected_previous_sha256=h.sha(Path(target).read_bytes())))
-        manifest=dict(capture_id=prepared['capture_id'],publication_performed=False,
-                      review_site=build['site'],files=copies,
-                      commands=[shlex.join(['cp',item['source'],item['destination']]) for item in copies],
-                      release_instructions=str(w.ROOT/'docs/workflow/WEB_PUBLICATION.md'),
-                      completion_checks=['Recheck destination hashes before copying; do not overwrite concurrent edits.',
-                                         'Review and stage only these publication files, scan credentials, commit/push under existing authorization.',
-                                         'Verify GitHub Pages deployment and live current issue/directory; handoff is not publication.'])
-        w.write(folder/'handoff.json',manifest,immutable=True)
-        result=dict(kind='publication_bundle',identity=build['identity'],folder=str(folder),manifest=str(folder/'handoff.json'),
-                    hashes={str(p.relative_to(folder)):h.sha(p.read_bytes()) for p in folder.rglob('*') if p.is_file()})
-        result['projection_hashes']=w.projection_hashes([folder/name for name in result['hashes']])
-        w.record(conn,config,result)
-        return dict(phase='publication_handoff',complete=False,publication_performed=False,manifest=result['manifest'])
+            pinned = folder/'directories'/Path(source).name
+            w.write_bytes(pinned, Path(source).read_bytes(), immutable=True)
+            if h.sha(pinned.read_bytes()) != approval['reviewed_bytes']['directories'][source]:
+                raise ValueError('Released directory bytes differ from verified data')
+            source = str(pinned)
+        copies.append(dict(source=source,destination=target,expected_previous_sha256=h.sha(Path(target).read_bytes())))
+    for item in copies:
+        item['sha256'] = h.sha(Path(item['source']).read_bytes())
+    manifest=dict(capture_id=prepared['capture_id'],publication_performed=False,
+                  review_site=build['site'],files=copies,
+                  commands=[shlex.join(['cp',item['source'],item['destination']]) for item in copies],
+                  release_instructions=str(w.ROOT/'docs/workflow/WEB_PUBLICATION.md'),
+                  completion_checks=['Recheck destination hashes before copying; do not overwrite concurrent edits.',
+                                     'Review and stage only these publication files, scan credentials, commit/push under existing authorization.',
+                                     'Verify GitHub Pages deployment and live current issue/directory; handoff is not publication.'])
+    if (folder/'handoff.json').exists():
+        legacy = dict(manifest, files=[{k:v for k,v in row.items() if k != 'sha256'} for row in copies])
+        if w.read(folder/'handoff.json') == legacy:
+            manifest = legacy
+    w.write(folder/'handoff.json',manifest,immutable=True)
+    result=dict(kind='publication_bundle',identity=build['identity'],folder=str(folder),manifest=str(folder/'handoff.json'),
+                hashes={str(p.relative_to(folder)):h.sha(p.read_bytes()) for p in folder.rglob('*') if p.is_file()})
+    result['projection_hashes']=w.projection_hashes([folder/name for name in result['hashes']])
+    w.record(conn,config,result)
+    return result
 
 
 def integrate(run_dir):
     """Install exactly the accepted bundle with a durable, resumable intent."""
     import os
     import tempfile
-    export(run_dir)  # Revalidates current acceptance and generated output.
     config=w.load(run_dir)
     with w.locked(config),h.database(config['database']) as conn:
-        bundle=next(e for e in reversed(w.events(conn,config)) if e['kind']=='publication_bundle')
-        manifest=w.read(bundle['manifest']);files=[]
+        bundle = _export_locked(conn, config)
+        manifest_bytes = Path(bundle['manifest']).read_bytes()
+        if h.sha(manifest_bytes) != bundle['hashes']['handoff.json']:
+            raise ValueError('Release manifest differs from the approved export')
+        manifest = json.loads(manifest_bytes)
+        files = []
         for item in manifest['files']:
             source=Path(item['source']);target=Path(item['destination'])
             if target.is_symlink():raise ValueError('Publication destination must not be a symlink')
             raw=source.read_bytes();digest=h.sha(raw)
+            expected = item.get('sha256')
+            if source.is_relative_to(bundle['folder']):
+                expected = bundle['hashes'][str(source.relative_to(bundle['folder']))]
+            if expected is not None and digest != expected:
+                raise ValueError('Release source differs from the approved export')
             actual=h.sha(target.read_bytes()) if target.exists() else None
             if actual not in (item['expected_previous_sha256'],digest):
                 raise ValueError('Concurrent publication edit; destination does not match the pinned prior bytes: '+str(target))
-            files.append(dict(**item,sha256=digest))
-        previous_intent=next((e for e in reversed(w.events(conn,config)) if e['kind']=='integration_intent' and e['identity']==bundle['identity']),None)
+            files.append(dict(item,sha256=digest))
+        previous_intent=next((e for e in reversed(w.events(conn,config,kinds=('integration_intent',))) if e['identity']==bundle['identity']),None)
         directory_inputs=previous_intent['directory_inputs'] if previous_intent else {
             item['destination']:w.read(item['destination']) for item in files
             if item['destination'] in config['directories']}

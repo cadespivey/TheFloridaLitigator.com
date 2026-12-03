@@ -84,6 +84,17 @@ def database(path=None):
             raise ValueError("Unsupported research-history schema")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA journal_mode=WAL")
+        # These indexes cover append-only research events. SQLite backfills older
+        # histories once and maintains the same indexes on every subsequent write.
+        conn.execute("CREATE INDEX IF NOT EXISTS capture_run ON captures(stream,run_id,seq)")
+        conn.execute("""CREATE INDEX IF NOT EXISTS workflow_event ON captures(
+            stream,json_extract(payload,'$.workflow.kind'),
+            coalesce(json_extract(payload,'$.workflow.packet_sha256'),
+                     json_extract(payload,'$.workflow.task.packet_sha256')),seq)
+            WHERE stream GLOB 'workflow:*'""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS source_registry_observation ON captures(
+            stream,json_extract(payload,'$.source_gate.run_id'),json_extract(payload,'$.source_gate.registry_sha256'))
+            WHERE stream GLOB 'manual_research:source-gate-v1:*'""")
         yield conn
     finally:
         conn.close()

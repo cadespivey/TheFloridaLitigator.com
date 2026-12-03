@@ -45,6 +45,29 @@ Read [review-rules.md](references/review-rules.md) for source, opinion and perso
 decisions. Apply the invoking user's writing guidance, including Cade's installed
 writing skill when applicable. Read that guide once, not for each card.
 
+During collection, the coordinator reports `opinion_cards_ready` when it has the
+PDF and status evidence for independent decisions. Run the supplied review command
+while collection continues. The inbox saves each answer. The worker accepts it
+after matching the evidence to the completed acquisition. The statewide reporting
+window and coverage check still govern the release.
+
+Use `workflow review-batch --run-dir RUN` for independent opinions. Use
+`workflow review-source-batch --run-dir RUN` for authorized source maintenance
+at a checkpoint. Send a JSON object keyed by the handles you have decided to the
+returned command. Submit a whole batch when convenient. A partial reply returns
+the remaining cards. An interruption can replay the same saved answer. Each
+card has its own acceptance, correction and evidence check. Opinions sharing an
+official PDF can appear together. Answer each docket and status event separately. Use
+`workflow batch-events --run-dir RUN` for opinion notifications and
+`workflow source-batch-events --run-dir RUN` for source notifications.
+
+Write the opinion's qualified holding, disposition and practical effect in the
+first review. Cite the passage supporting each material qualification. For an
+in-scope statute or procedural change, use the optional `publication_candidate`
+on a source card when the evidence establishes the prior and current requirements,
+the dates and the practical effect. Code carries that copy and its citations into
+the report. A later mapping card resolves any remaining question about publication.
+
 The card supplies evidence IDs, prior references, the answer form and exact command.
 Return only its semantic fields using the supplied command/handle. Code saves the
 original answer, constructs citations/receipts, validates and records the result.
@@ -69,10 +92,13 @@ the supplied batches and reuse prior verification. Correct named defects and che
 only the affected items. Code records aggregate acceptance from the saved results for the exact candidate.
 
 Release only under the user's authorization. Pass the reviewed report and directory
-files through the existing release process and wait on it. Use its delivery result
+files through the returned release command and wait on its process. It binds the
+exported issue and each directory by hash. A repeated CI check uses the saved
+manifest while the review inputs and files still match. Use its delivery result
 for the exact files and bounded live rendering check. Keep eligible acquisition gaps
-in the internal record for the next run. Substantive review exceptions still block
-finalization. Keep research bookkeeping out of public news.
+in the internal record for the next run. An explicit instruction to publish the supported portion can authorize
+the run-bound deferral procedure. Keep those decisions in the private run history.
+Otherwise resolve pending substantive exceptions before finalization. Keep research bookkeeping out of public news.
 
 ## Finish
 
