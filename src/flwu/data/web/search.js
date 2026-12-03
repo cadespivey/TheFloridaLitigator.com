@@ -123,16 +123,6 @@ function opinionDisplayLines(text){
     return [line];
   });
 }
-// These two pairs have identical published accounts. The court posted Eutsey
-// twice with identical opinion text, and one Safepoint PDF under both dockets.
-// Scope the correction to the reviewed issue. Withdrawals remain separate.
-function issueItems(issue, section) {
-  const items = issue.sections[section].items;
-  if (issue.id !== 'update-c5499b2f40c6174a2b08' || section !== 'case_law') return items;
-  const duplicates = new Set(['candidate-117f81ea1178482a86bc3f7d', 'candidate-9c5a5ddbbf418ff14c9dd8a6']);
-  return items.filter(item => !duplicates.has(item.id));
-}
-
 function readerSource(ref, title) {
   // Preview evidence links are relative to the built site.
   if (!/^https?:\/\//i.test(ref.url)) return {url:ref.url, label:title};
@@ -190,7 +180,7 @@ async function loadArchive(url, fetcher=fetch) {
   if(!response.ok)throw new Error('Archive request failed');
   return response.json();
 }
-if (typeof module !== 'undefined' && module.exports) module.exports={issueItems,readerSources,directoryDisplayGroups,countyDirectoryView,matchesDirectoryCourt,readableContactRows,opinionDisplayLines,loadArchive};
+if (typeof module !== 'undefined' && module.exports) module.exports={readerSources,directoryDisplayGroups,countyDirectoryView,matchesDirectoryCourt,readableContactRows,opinionDisplayLines,loadArchive};
 if (typeof document !== 'undefined') (async () => {
   document.querySelectorAll('.site-nav details').forEach(menu=>menu.addEventListener('toggle',()=>{if(menu.open)document.querySelectorAll('.site-nav details').forEach(other=>{if(other!==menu&&!other.contains(menu)&&!menu.contains(other))other.open=false;});}));
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){const menus=[...document.querySelectorAll('.site-nav details[open]')];const menu=menus.reverse().find(m=>m.contains(document.activeElement))||menus[0];if(menu){menu.open=false;menu.querySelector('summary').focus();}}});
@@ -271,7 +261,7 @@ if (typeof document !== 'undefined') (async () => {
       const heading=node('h2',title),toggle=node('summary');toggle.append(heading);section.append(toggle);
       const content=node('div',undefined,'section-content');
       selected.forEach(issue=>{
-        issueItems(issue,key).forEach(item=>{const article=node('article');if(key==='case_law')article.className='case-law-entry';article.append(node('h3',item.title));
+        issue.sections[key].items.forEach(item=>{const article=node('article');if(key==='case_law')article.className='case-law-entry';article.append(node('h3',item.title));
           const dates=[];if(item.publication_date)dates.push(`Published: ${item.publication_date}`);if(item.effective_date)dates.push(`Effective: ${item.effective_date}`);if(item.legal_status!=='unknown')dates.push(item.legal_status);
           if(item.inclusion_basis==='opening_baseline')dates.push('Opening evidence baseline');
           if(item.inclusion_basis==='effective')dates.push('Included for its stated effective date');
@@ -369,7 +359,7 @@ if (typeof document !== 'undefined') (async () => {
     const list=node('ul');let count=0;
     const add=(title,href,detail)=>{const li=node('li'),a=node('a',title);a.href=href;li.append(a,node('p',detail,'meta'));list.append(li);count++;};
     if(terms.length){
-      issues.forEach(issue=>sections.forEach(([key,label])=>issueItems(issue,key).forEach(item=>{
+      issues.forEach(issue=>sections.forEach(([key,label])=>issue.sections[key].items.forEach(item=>{
         if(matches([item.title,item.summary,label].join(' ')))add(item.title,'./?'+new URLSearchParams({issue:issue.id})+'#section-'+key,label+' · '+period(issue));
       })));
       const latest=issues[0];

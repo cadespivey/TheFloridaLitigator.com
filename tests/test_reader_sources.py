@@ -1,9 +1,12 @@
 """Check the public projection against the issue that exposed these regressions."""
+import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from flwu.editorial import project
 
 
 def test_reader_sources_and_repeated_opinions():
@@ -12,9 +15,9 @@ def test_reader_sources_and_repeated_opinions():
         pytest.skip('Node unavailable')
     script = r"""
 const assert = require('node:assert/strict');
-const {issueItems, readerSources} = require('./src/flwu/data/web/search.js');
-const issue = require('./website/updates/update-c5499b2f40c6174a2b08.json');
-const cases = issueItems(issue, 'case_law');
+const {readerSources} = require('./src/flwu/data/web/search.js');
+const issue = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const cases = issue.sections.case_law.items;
 const named = name => cases.filter(item => item.title.includes(name));
 for (const name of ['Eutsey', 'Safepoint']) assert.equal(named(name).length, 1);
 assert.equal(named('Jeremey Masters').length, 2);
@@ -32,7 +35,7 @@ for (const number of [63, 64, 65, 66]) {
   assert.ok(order && order.url.includes('AOSC26-' + number));
 }
 for (const section of Object.keys(issue.sections)) {
-  for (const item of issueItems(issue, section)) {
+  for (const item of issue.sections[section].items) {
     const sources = readerSources(item);
     assert.ok(sources.length > 0);
     assert.equal(new Set(sources.map(s => s.url)).size, sources.length);
@@ -46,4 +49,8 @@ const preview = {url: 'evidence/test.txt', label: 'Preview'};
 assert.deepEqual(readerSources({title:'Saved evidence', citations:[preview, preview]}),
                  [{url:preview.url, label:'Saved evidence'}]);
 """
-    subprocess.run([node, '-e', script], cwd=Path(__file__).resolve().parents[1], check=True)
+    root = Path(__file__).resolve().parents[1]
+    archive = root / 'website/updates'
+    issues = [json.loads(path.read_text()) for path in archive.glob('update-*.json')]
+    issue = next(i for i in project(archive, issues) if i['id'] == 'update-c5499b2f40c6174a2b08')
+    subprocess.run([node, '-e', script], input=json.dumps(issue), text=True, cwd=root, check=True)
