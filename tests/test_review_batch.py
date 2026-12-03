@@ -10,7 +10,7 @@ from flwu import history as h, opinion_discovery as opinions, review_batch as ba
 from flwu import source_gate as gate
 from flwu import workflow_report as report
 from flwu.review_transport import _reply_lock
-from tests.test_inline_review_integration import checked_next, invoke
+from tests.test_inline_review_integration import ROOT, checked_next, invoke
 from tests.test_opinion_discovery import opinion, pdf_bytes
 from tests.test_workflow import answer, environment
 
@@ -145,7 +145,8 @@ def test_changed_opinion_evidence_cannot_accept_prefetched_answer(tmp_path, monk
         assert all(d['task']['kind'] != 'opinion_review' for d in w.accepted(conn, w.load(run)).values())
 
 
-def test_real_cli_saves_batch_to_sqlite_and_background_worker_accepts(tmp_path):
+def test_real_cli_saves_batch_to_sqlite_and_background_worker_accepts(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, 'ROOT', ROOT)
     run, db = review(tmp_path, 5)
     config = w.load(run)
     command = w.command(config, 'workflow', 'review-batch', '--run-dir', run, '--batch-size', 5)
@@ -245,6 +246,7 @@ def test_worker_watchdog_records_a_stall_while_acceptance_is_blocked(tmp_path, m
 
 
 def test_existing_sequential_run_switches_at_a_completed_reply(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, 'ROOT', ROOT)
     run, db = review(tmp_path, 5)
     legacy = checked_next(run, tmp_path)
     assert legacy['review_mode'] == 'inline_answer'

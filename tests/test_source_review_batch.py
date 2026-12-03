@@ -7,7 +7,7 @@ from flwu import history as h, review_batch as inbox, source_gate as gate
 from flwu import source_review_batch as batch, update, workflow as w
 from flwu import workflow_report as report
 from flwu.workflow_short import maintenance, unresolved
-from tests.test_inline_review_integration import checked_next, invoke
+from tests.test_inline_review_integration import ROOT, checked_next, invoke
 from tests.test_opinion_discovery import Server
 
 
@@ -163,7 +163,8 @@ def test_source_batch_recovery_and_independent_rejection(tmp_path, monkeypatch):
         'worker_failed', 'card_flagged', 'card_flagged']
 
 
-def test_source_batch_cli_reissues_stale_evidence(tmp_path):
+def test_source_batch_cli_reissues_stale_evidence(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, 'ROOT', ROOT)
     run, db, registry, fetch = prepare(tmp_path / 'batch')
     first = batch.next_batch(run)
     assert checked_next(run, tmp_path)['task_handle'] == first['task_handle']
