@@ -53,9 +53,10 @@ def _within(path, config):
     return path
 
 
-def unresolved(conn, config):
+def unresolved(conn, config, *, packet_sha256=None):
     pending={}
-    for event in w.events(conn,config,kinds=('review_exception','review_exception_resolved')):
+    for event in w.events(conn,config,kinds=('review_exception','review_exception_resolved'),
+                          packet_sha256=packet_sha256):
         if event['kind']=='review_exception': pending[event['packet_sha256']]=event
         elif event['kind']=='review_exception_resolved': pending.pop(event['packet_sha256'],None)
     return pending
@@ -98,7 +99,7 @@ def progress(conn, config, queue, decisions):
 
 
 def checkpoint(conn, config, task, reason, category):
-    old=unresolved(conn,config).get(task['packet_sha256'])
+    old=unresolved(conn,config,packet_sha256=task['packet_sha256']).get(task['packet_sha256'])
     if old and old['reason']==reason:return old
     event=dict(kind='review_exception',packet_sha256=task['packet_sha256'],
                identity=task['identity'],task_kind=task['kind'],category=category,reason=reason,
@@ -149,7 +150,7 @@ def view(conn, config, task, *, emit, checkpoints=None, inline=False):
 
 def _rejected(config, task, answer, error, answer_path=None):
     with w.locked(config),h.database(config['database']) as conn:
-        number=1+sum(e['kind']=='answer_rejected' and e.get('packet_sha256')==task['packet_sha256'] for e in w.events(conn,config))
+        number=1+len(w.events(conn,config,kinds=('answer_rejected',),packet_sha256=task['packet_sha256']))
         event=dict(kind='answer_rejected',packet_sha256=task['packet_sha256'],attempt=number,
                    answer=answer,error=str(error))
         if answer_path is not None and Path(answer_path).is_file():
@@ -182,10 +183,13 @@ def answer(run_dir, packet_path, answer_path, *, advance=False):
     with w.locked(config),h.database(config['database']) as conn:
         queue=w.latest_queue(conn,config,refresh=True)
         if queue is None:raise ValueError('Complete acquisition first')
-        previous=w.accepted(conn,config).get(supplied.get('packet_sha256'))
+        packet_sha256=supplied.get('packet_sha256')
+        previous=w.accepted(conn,config,packet_sha256=packet_sha256).get(packet_sha256)
         current=(previous['task'] if previous else next((t for t in w.tasks(conn,config,queue) if t['packet_sha256']==supplied.get('packet_sha256')),None))
         if current is None:
-            current=next((e['task'] for e in reversed(w.events(conn,config)) if e['kind']=='submission' and e['task']==supplied),None)
+            current=next((e['task'] for e in reversed(w.events(conn,config,kinds=('submission',),
+                                                               packet_sha256=packet_sha256))
+                          if e['task']==supplied),None)
         if current is None or current!=supplied:raise ValueError('Task packet is stale or modified; request next-task')
         correction=w.source_correction(conn,config,queue,emit=False)
         if correction and current['kind']=='source_review' and correction['identity']==current['identity']:
@@ -247,7 +251,7 @@ def answer(run_dir, packet_path, answer_path, *, advance=False):
         failure=_rejected(config,current,value,exc,answer_path)
         return _continue_after_failure(run_dir,current,failure)
     with w.locked(config),h.database(config['database']) as conn:
-        if current['packet_sha256'] in unresolved(conn,config):
+        if current['packet_sha256'] in unresolved(conn,config,packet_sha256=current['packet_sha256']):
             w.record(conn,config,dict(kind='review_exception_resolved',packet_sha256=current['packet_sha256'],validation=result))
     if not advance:return result
     try:return w.inspect(run_dir,emit=True)

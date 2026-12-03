@@ -23,7 +23,81 @@ new-baseline assignment when the earlier source can be verified. Original county
 findings and their review limits remain preserved; only supported changes belong
 in the weekly output.
 
-## Normal interface
+## Opinion batches
+
+When collection reports `opinion_cards_ready`, follow its review command while the remaining sources download. Each early answer waits in the inbox until its evidence matches the completed queue. Otherwise, at opinion review start batching with
+`flwu workflow review-batch --run-dir RUN` using the pinned checkout and
+interpreter. The default batch has four independent opinion cards. Use
+`--batch-size 3` or `--batch-size 5` on the first call to change that size.
+Evidence volume can reduce the batch size. Dockets sharing an official PDF can appear together. Each keeps its own holding, status evidence and disposition. Related versions of the same docket and cards requiring extended evidence use the sequential process below.
+
+Read each complete card and send a single JSON object to the returned
+`submit-batch` command. Use each card's `task_handle` as the key and its
+completed answer object as the value. You can submit any decided cards and the response lists those still unanswered. The command records the original input
+in the run's SQLite inbox and returns the next prepared batch if available.
+The background worker prepares one batch ahead and applies the existing
+opinion validator to each submitted answer. The submission response reports
+saved input and pending acceptance separately.
+
+Finish the current batch before returning to flagged answers. A rejected card's
+command returns its evidence and correction command. Use `review-batch` to
+resume after an interruption or when acceptance is pending. The worker can
+resume from the original saved input, and exact replay is safe. Uncertain
+answers and twice-rejected cards use the existing unresolved-review process.
+After acceptance drains, the normal coordinator takes over for remaining
+sequential work and publication checks.
+
+### Notifications
+
+`flwu workflow batch-events --run-dir RUN` reads the local hook feed. Each
+event has a sequence number. Pass the returned `next_cursor` as
+`--after-event` on the next call. Add `--wait --timeout 30` to wait up to
+30 seconds for an event.
+
+The worker records a notification when it flags a card or encounters an
+error. It records one stall notification after 120 seconds without progress
+on pending preparation or acceptance. Time spent waiting for the model to
+answer does not count. Reading the feed can also detect a stall after an
+interrupted worker. Use the normal resume command to recover saved work.
+
+### Switch an existing run
+
+Let the current checked reply finish and pause the sequential runner between
+commands. If the reply was interrupted, use the existing exact-answer recovery
+before switching. Deploy the batch code to the checkout named in the run contract.
+From that checkout, call `workflow review-batch` with the existing run
+directory and interpreter. Continue with the returned cards and command.
+The coordinator starts from the saved decisions and unresolved checkpoints.
+Any card issued by the previous reply that still needs an answer is eligible
+to be issued again.
+
+## Source maintenance batches
+
+Finish the current review command and wait for any opinion batches to drain.
+Use `flwu workflow review-source-batch --run-dir RUN` with the pinned checkout
+and interpreter. The default is four cards. The first call accepts
+`--batch-size 3` or `--batch-size 5`. Each card links the existing maintenance
+guide and full receipt template for one source checkpoint.
+
+Read the required evidence and send one JSON object to the returned
+`submit-source-batch` command. Use each card's `task_handle` as the key and its
+completed receipt as the value. Use `null` for a card that needs to remain
+open. The command saves the original input before starting acceptance.
+The submission limit is 16 MiB. Use the sequential maintenance command for
+a receipt that exceeds the limit.
+
+The worker checks the evidence and related finding versions, saves each
+accepted receipt, and refreshes the queue after the prepared groups drain. Receipts may arrive individually. The next prepared group can open during acceptance of the preceding one. A stale card can
+return with a fresh guide. A rejected card links to its correction command.
+The existing checkpoint stays open if two distinct receipts fail.
+
+Use `workflow review-source-batch` to resume and `workflow source-batch-events`
+to inspect flagged cards or worker errors. An interrupted worker resumes
+from the saved submission. When the batch route drains, follow its command
+back to the ordinary coordinator. Missing extractions and source corrections
+continue through their existing recovery commands.
+
+## Sequential interface
 
 The checked `review_step.py next` entry invokes `workflow model-next` and returns
 `review_mode:inline_answer`: a complete `review_card` object, short `task_handle`,

@@ -78,15 +78,13 @@ def model_state(run_dir, state):
     """Project only the routine UI; maintenance/downstream states retain their API."""
     if state.get('phase') not in ORDINARY or state.get('review_mode')!='short_answer':return state
     config=w.load(run_dir)
-    live=w.inspect(run_dir,emit=False)
     packet_path=_within(state['packet'],config['run_dir'])
     card_path=_within(state['review_card'],config['run_dir'])
     task=w.read(packet_path)
     with w.locked(config),h.database(config['database']) as conn:
-        queue=w.latest_queue(conn,config,refresh=True)
-        current=next((t for t in w.tasks(conn,config,queue) if t['packet_sha256']==task['packet_sha256']),None)
-        if (current!=task or live.get('phase')!=task['kind'] or live.get('identity')!=task['identity']
-                or task['packet_sha256'] in w.accepted(conn,config)):
+        selected = []
+        live=w.inspect_locked(conn, config, selection=selected)
+        if selected != [task] or live.get('phase')!=task['kind'] or live.get('identity')!=task['identity']:
             raise ValueError('Task changed while projecting inline card; refresh checked next')
         bundle=compact.prepare(conn,task,config)
         return issue(conn, config, task, state, bundle)
@@ -114,7 +112,13 @@ def issue(conn, config, task, state, bundle):
     return result
 
 
-def next_task(run_dir, *, resume=False, expansion=False):
+def next_task(run_dir, *, resume=False, expansion=False, allow_batch=True):
+    if allow_batch:
+        from flwu import review_batch, source_review_batch
+        if source_review_batch.active(run_dir):
+            return source_review_batch.next_batch(run_dir, start=False)
+        if review_batch.enabled(run_dir):
+            return review_batch.next_batch(run_dir, resume=resume, expansion=expansion, start=False)
     from flwu.publication_driver import advance
     from flwu.workflow_scope import attach_scope
     state = model_state(run_dir, advance(run_dir, inline=True))
@@ -185,12 +189,21 @@ def reply(run_dir, task_handle, answer_path):
         # request. The helper also retains its original per-invocation input.
         answer_path=_immutable_bytes(_within(Path(config['run_dir'])/'workflow/inline-inputs'/f'{digest}.json',
                                             config['run_dir']),raw)
+        from flwu import publication_mapping_batch, publication_verification_batch
+        if isinstance(task_handle,str) and re.fullmatch(r'[0-9a-f]{24}',task_handle):
+            for batch in (publication_mapping_batch,publication_verification_batch):
+                if batch.manifest_path(config,task_handle).is_file():
+                    with w.locked(config),h.database(config['database']) as conn:
+                        batch.submit(conn,config,task_handle,answer_path,value)
+                    return next_task(run_dir)
         with w.locked(config),h.database(config['database']) as conn:
             task,packet_path=_issued(conn,config,task_handle)
-            events=w.events(conn,config)
+            events=w.events(conn,config,kinds=('inline_request','answer_compiled','answer_rejected',
+                                              'verified_batch_items','submission'),
+                            packet_sha256=task['packet_sha256'])
             request=next((e for e in events if e['kind']=='inline_request' and e['handle']==task_handle
                           and e['answer_sha256']==digest),None)
-            done=w.accepted(conn,config).get(task['packet_sha256'])
+            done=w.accepted(conn,config,packet_sha256=task['packet_sha256']).get(task['packet_sha256'])
             compiled=[e for e in events if e['kind']=='answer_compiled' and e['packet_sha256']==task['packet_sha256']
                       and e['answer']==value]
             partial = any(event['kind'] == 'verified_batch_items' and event['packet_sha256'] == task['packet_sha256']
@@ -207,7 +220,7 @@ def reply(run_dir, task_handle, answer_path):
                 w.inspect_locked(conn, config, selection=selected)
                 active = selected == [task]
                 rejection=_rejection(events,task,request,value)
-                checkpoint=short.unresolved(conn,config).get(task['packet_sha256'])
+                checkpoint=short.unresolved(conn,config,packet_sha256=task['packet_sha256']).get(task['packet_sha256'])
                 if not active and not retry_submission and not (request and checkpoint):
                     raise ValueError('Inline task is stale or no longer current; refresh checked next')
                 if rejection:
@@ -232,7 +245,8 @@ def reply(run_dir, task_handle, answer_path):
             saved=short.answer(run_dir,packet_path,answer_path,advance=False)
         except ValueError:
             with h.database(config['database']) as conn:
-                failure=_rejection(w.events(conn,config),task,request,value)
+                failure=_rejection(w.events(conn,config,kinds=('inline_request','answer_rejected'),
+                                            packet_sha256=task['packet_sha256']),task,request,value)
             if failure:return _retry(run_dir,task,failure)
             raise  # A technical/advance/correction failure is not a semantic verdict.
         try:return next_task(run_dir)

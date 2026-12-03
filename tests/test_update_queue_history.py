@@ -64,13 +64,14 @@ def test_refresh_reuses_history_without_hiding_source_or_opinion_failures(
     monkeypatch.setattr(update.gate, "blob", lambda conn, digest: b"saved status evidence")
     monkeypatch.setattr(update.opinions, "review_queue", lambda *a: copy.deepcopy(opinion_queue))
     monkeypatch.setattr(update.opinions, "events", events)
+    monkeypatch.setattr(update.opinions, "checkpoint", lambda *args: history[-1])
     monkeypatch.setattr(update.opinions, "save", lambda *a, **kw: None)
     monkeypatch.setattr(evidence_binding, "AcquisitionIndex", Index)
     result = update.refresh_queue(sqlite3.connect(':memory:'), {"stream": "weekly"}, "one", tmp_path,
                                   {"start": "2026-10-23", "end": "2026-10-25"},
                                   {"complete": True})
 
-    assert reads == ["weekly", "weekly"]
+    assert reads == ["weekly"]
     assert result["source_reviews"]["unregistered_previous_sources"] == omitted
     assert result["source_reviews"]["tasks"] == (source_tasks[-1:] if failed_source else [])
     if unavailable_opinion:
@@ -85,3 +86,12 @@ def test_refresh_reuses_history_without_hiding_source_or_opinion_failures(
     assert set(result["unregistered_source_evidence"]) == set(omitted)
     assert not result["reviewed_supplements"]
     assert not result["publication_performed"]
+
+
+def test_checkpoint_selects_latest_exact_pair_when_names_contain_colons(tmp_path):
+    from flwu import history as h, opinion_discovery as op
+    with h.database(tmp_path/'history.sqlite') as conn:
+        for run, key, value in [('one:two','update-result','prior'), ('one:two','update-result','latest'),
+                                ('one','two:update-result','other')]:
+            op.save(conn, 'weekly', run, key, dict(value=value))
+        assert op.checkpoint(conn, 'weekly', 'one:two', 'update-result')['value'] == 'latest'

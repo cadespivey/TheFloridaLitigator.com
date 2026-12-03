@@ -64,6 +64,20 @@ def test_inventory_missing_full_name_fails_with_actionable_error():
         driver._inventory(person,dict(counties=['Broward'],court_ids=['circuit_seventeenth']),{})
 
 
+def test_personnel_exclusion_keeps_citations_and_creates_no_directory_projection():
+    cite = dict(quote='Frances Conner, Supervisor of Customer Care')
+    template = dict(decision='', reason='', citations=[cite], candidate=None,
+                    inventories=[], personnel=[], removals=[])
+    task = dict(kind='publication_mapping', inputs=dict(finding=dict(kind='clerk')),
+                receipt_template=template)
+    bundle = dict(answer_template=dict(decision='', reason='', scope={}))
+    answer = dict(decision='exclude', reason='The roster identifies a customer care supervisor.',
+                  scope=dict(counties=[], court_ids=[]))
+    assert driver.compile_card(task, bundle, answer) == dict(template, decision='exclude', reason=answer['reason'])
+    with pytest.raises(ValueError, match='empty scope'):
+        driver.compile_card(task, bundle, dict(answer, scope=dict(counties=['Okeechobee'], court_ids=[])))
+
+
 @pytest.mark.parametrize('fields,scope',[
     ({'county':dict(status='verified',value='Citrus')},dict(counties=['Citrus'],court_ids=[])),
     ({'counties':dict(status='verified',value=['Citrus','Marion'])},dict(counties=['Citrus','Marion'],court_ids=[])),
@@ -147,6 +161,66 @@ def test_content_not_approved_or_missing_source_cannot_finalize(tmp_path):
     assert transport.next_task(run)['phase']=='publication_exceptions'
 
 
+def test_directory_deferral_freezes_unapproved_packets_only(tmp_path, monkeypatch):
+    from flwu import workflow_directory as directory
+
+    run,db,_,_=environment(tmp_path,mode='publish')
+    config=w.load(run)
+    prepared=dict(kind='report_prepared',capture_id='current',fingerprint='report')
+    reviewed=dict(packet_sha256='reviewed',identity='person-a',kind='directory_review')
+    pending=dict(packet_sha256='pending',identity='person-b',kind='directory_review')
+    tasks=[reviewed,pending]
+    monkeypatch.setattr(directory,'all_tasks',lambda *_: iter(tasks))
+    monkeypatch.setattr(report,'assemble',lambda *args: (None,None,None,'report'))
+    with h.database(db) as conn:
+        w.record(conn,config,prepared)
+        w.record(conn,config,dict(kind='decision',task=reviewed,packet_sha256='reviewed'))
+    authorized=directory.defer_pending(run,'trial','Publish the reviewed directory changes.')
+    assert authorized==dict(capture_id='current',deferred=1)
+    with h.database(db) as conn:
+        assert list(directory.tasks(conn,config,prepared))==[reviewed]
+        tasks[1]=dict(pending,packet_sha256='changed')
+        assert list(directory.tasks(conn,config,prepared))==tasks
+        assert list(directory.tasks(conn,config,dict(prepared,capture_id='different')))==tasks
+
+
+def test_checked_verification_batch_saves_results_and_replays_exactly(tmp_path, monkeypatch):
+    from flwu import publication_verification_batch as batch, workflow_release as release
+
+    run,db,_,_=environment(tmp_path,mode='publish')
+    config=w.load(run)
+    prepared=dict(kind='report_prepared',capture_id='current')
+    directories=dict(kind='directories_prepared',capture_id='current')
+    build=dict(identity=h.sha([prepared, directories]),site=str(tmp_path/'site'))
+    manifest=tmp_path/'manifest.json'
+    w.write(manifest,{})
+    prepared['acceptance_template']=str(manifest)
+    build['identity']=h.sha([prepared,directories])
+    items=[dict(kind='news',key=key,facts={},public={},evidence=[]) for key in ('news-a','news-b')]
+    monkeypatch.setattr(release,'MAX_BATCH_ITEMS',1)
+    monkeypatch.setattr(release,'campaign_items',lambda *_: (items,{},set()))
+    first=next(release.verification_packets(config,prepared,build,items,{}))
+    monkeypatch.setattr(w,'inspect_locked',lambda *args,selection: selection.append(first))
+    with h.database(db) as conn:
+        for event in (prepared,directories,dict(kind='directory_publication_deferral')):
+            w.record(conn,config,event)
+        state=batch.issue(conn,config,dict(review_progress={}),first,'review first')
+        cards=state['review_card']['evidence']
+        answers={'decisions':{card['id']:dict(decision='verify',reason='Checked fixture evidence.',
+                  results=[dict(item='I1',reason='Fixture substance confirmed.')],corrections=[])
+                  for card in cards}}
+        path=tmp_path/'answer.json'
+        w.write(path,answers)
+        handle=state['task_handle']
+        batch.submit(conn,config,handle,path,answers)
+        batch.submit(conn,config,handle,path,answers)
+        events=w.events(conn,config,kinds=('verified_batch_items',))
+        assert [list(event['results']) for event in events]==[[release.item_digest(item)] for item in items]
+        w.write(path,dict(answers,extra=True))
+        with pytest.raises(ValueError,match='exact saved verification answer'):
+            batch.submit(conn,config,handle,path,answers)
+
+
 def test_artifact_damage_blocks_approval_without_attestation(tmp_path):
     run,db,_,_,state,_=reach_approval(tmp_path)
     Path(state['review_card']['site'],'index.html').write_text('damaged site')
@@ -176,6 +250,38 @@ def test_small_correction_appends_revision_and_rebuilds_before_new_approval(tmp_
     replay=invoke(state,value,tmp_path)
     assert replay.returncode==0,replay.stderr.decode()
     assert json.loads(replay.stdout)['phase']=='preview_complete'
+
+
+def test_directory_prefix_validates_ready_items_and_stops_at_semantic_task(tmp_path, monkeypatch):
+    from flwu import workflow_directory as dirs
+
+    run, database, _, _ = environment(tmp_path)
+    config = w.load(run)
+    tasks = [
+        dict(kind='directory_review', packet_sha256=name, identity=name)
+        for name in ('first', 'second', 'needs_identity_review', 'later')
+    ]
+    monkeypatch.setattr(w, 'tasks', lambda *_: iter(tasks))
+    monkeypatch.setattr(driver, 'directory', lambda task: (
+        None if task['identity'] == 'needs_identity_review' else {'person_id': task['identity']}
+    ))
+    validated, saved = [], []
+
+    def validate(conn, config, task, receipt):
+        assert not saved
+        assert task['identity'] == receipt['person_id']
+        validated.append(task['identity'])
+        return {'validated': 'directory_projection'}
+
+    def save(conn, config, task, receipt, validation, checkpoints):
+        assert validation == {'validated': 'directory_projection'}
+        saved.append(task['identity'])
+
+    monkeypatch.setattr(dirs, 'validate_decision', validate)
+    monkeypatch.setattr(driver, '_save_projected_decision', save)
+    with h.database(database) as conn:
+        assert driver._project_directory_prefix(conn, config, tasks[0], {})
+    assert validated == saved == ['first', 'second']
 
 
 @pytest.mark.parametrize('identity',['stable','official_url','multiline','assignment_change','name_only','structured_scope','unsupported_scope','name_case','name_case_only','surname_first','shorter_name','unreviewed_alias','stable_name_change','distinct_middle'])
@@ -401,6 +507,36 @@ def test_correction_recovers_crash_after_domain_revision_without_duplicate_revis
     assert approve(resumed,tmp_path)['phase']=='preview_complete'
 
 
+def test_source_candidate_reaches_verification_without_a_second_draft(tmp_path):
+    text = b'The former five-day deadline is now ten days. Adopted October 18, 2026.'
+    run, db, _, _ = environment(tmp_path, profile=text, entries=[])
+    state = transport.next_task(run)
+    change = dict(section='procedural_rules', title='Civil notice deadline', publication_date='2026-10-18',
+                  effective_date=None, legal_status='adopted', change_analysis=dict(
+                      material=True, previous_requirement='five days', current_requirement='ten days',
+                      practical_effect='Allow ten days.', basis_quote='now ten days'))
+    summary = 'The rule extends the notice deadline to ten days.'
+    value = dict(decision='material_change', summary=summary, evidence=['C1'], people=[],
+                 publication_candidate=dict(change, publication_date='2026-09-18'))
+    rejected = invoke(state, value, tmp_path)
+    assert rejected.returncode == 0 and 'outside its reporting period' in rejected.stdout.decode()
+    value['publication_candidate'] = change
+    reply = invoke(state, value, tmp_path)
+    assert reply.returncode == 0, reply.stderr.decode()
+    state = json.loads(reply.stdout)
+    while state['phase'] == 'source_review':
+        reply = invoke(state, source_answer(), tmp_path)
+        assert reply.returncode == 0, reply.stderr.decode()
+        state = json.loads(reply.stdout)
+    assert state['phase'] == 'publication_verification'
+    with h.database(db) as conn:
+        maps = w.accepted(conn, w.load(run), task_kinds=('publication_mapping',)).values()
+        [included] = [e['receipt'] for e in maps if e['receipt']['decision'] == 'include']
+    assert included['candidate']['summary'] == summary
+    assert included['candidate']['change_analysis'] == change['change_analysis']
+    assert any('now ten days' in c['quote'] for c in included['citations'])
+
+
 def test_missing_legal_metadata_uses_small_card_and_validates_material_change(tmp_path):
     text=b'Prior notice period five days; current notice period ten days. Rule adopted October 18, 2026.'
     run,db,registry,server=environment(tmp_path,profile=text)
@@ -530,7 +666,7 @@ def test_rehearsal_reports_both_defects_and_writes_no_acceptance(tmp_path, monke
     config = w.load(run)
     with h.database(db) as conn:
         before = w.events(conn, config)
-        def broken(conn, config, task):
+        def broken(conn, config, task, **kwargs):
             raise ValueError('Malformed projection for '+task['identity'])
         monkeypatch.setattr(driver, 'mapping', broken)
         with pytest.raises(ValueError) as exc:
@@ -538,6 +674,85 @@ def test_rehearsal_reports_both_defects_and_writes_no_acceptance(tmp_path, monke
         assert str(exc.value).count('Malformed projection for') == 2
         assert w.events(conn, config) == before
         assert not conn.execute('SELECT 1 FROM finalized_reports').fetchone()
+
+
+def test_deferred_publish_run_saves_ready_mappings_before_verification(tmp_path):
+    from flwu import publication_pending
+    from tests.test_opinion_discovery import opinion
+
+    run, db, _, _ = environment(tmp_path, fail=True, mode='publish', entries=[opinion(1), opinion(2)])
+    state = w.inspect(run, emit=True)
+    while state['phase'] in ('source_review', 'opinion_review'):
+        legacy_answer(run, db, state)
+        state = w.inspect(run, emit=True)
+    assert state['phase'] == 'coverage_review'
+    publication_pending.defer(run, 'trial', 'The user authorized publishing the reviewed items.')
+    state = driver.advance(run)
+    assert state['phase'] == 'publication_verification'
+    config = w.load(run)
+    with h.database(db) as conn:
+        mappings = [e for e in w.accepted(conn, config).values()
+                    if e['task']['kind'] == 'publication_mapping']
+        assert len(mappings) == 2
+        assert all(e['receipt']['decision'] == 'include' for e in mappings)
+        assert len(w.events(conn, config, kinds=('publication_derivation',))) == 2
+        assert not conn.execute('SELECT 1 FROM finalized_reports').fetchone()
+
+
+def test_checked_source_mapping_batch_validates_before_saving_and_resumes_exactly(tmp_path, monkeypatch):
+    from flwu import publication_pending, source_gate as gate
+
+    run, db, _, _ = environment(tmp_path, fail=True, mode='publish',
+                                  entries=[], profile=b'Civil motions require five business days notice.')
+    state = w.inspect(run, emit=True)
+    task = w.read(state['packet'])
+    obs = task['inputs']['observation']
+    with h.database(db) as conn:
+        quote = gate.blob(conn, obs['text_sha256']).decode()
+    cite = {key:obs[key] for key in ('url','sha256','text_sha256','retrieved_at','http_status')}
+    cite.update(quote=quote, locator='Fixture notice')
+    support = {key:cite[key] for key in ('sha256','text_sha256','quote','locator')}
+    receipt = task['receipt_template']
+    receipt.update(reviewer='Fixture reviewer', summary='Fixture findings.', review_scope='Current notice.',
+                   outcome='updated_findings', support=dict(reason='Reviewed current notice.',
+                                                           current=[support], previous=[]))
+    receipt['findings'] = [dict(key='fixture-'+str(n), kind='source_change',
+                                facts={'summary':'Fixture change '+str(n)}, citations=[cite],
+                                expected_version=None) for n in range(3)]
+    w.write(state['save_receipt'], receipt)
+    w.submit(run, state['packet'], state['save_receipt'])
+    publication_pending.defer(run, 'trial', 'The user authorized publication from reviewed evidence.')
+    state = checked_next(run,tmp_path)
+    assert [row['id'] for row in state['review_card']['evidence']] == ['I1','I2','I3']
+    value = dict(decisions={item:dict(decision='exclude', reason='Fixture archival procedure.',
+                                    candidate=None) for item in ('I1','I2','I3')})
+    folder = run/'agent-steps'/'fixture-mapping-batch'
+    answer_path = w.write_bytes(folder/'answer.json', json.dumps(value, ensure_ascii=False).encode())
+    bad = copy.deepcopy(value)
+    bad['decisions']['I2']['decision'] = 'invalid'
+    bad_path = w.write(folder/'invalid.json', bad)
+    with pytest.raises(ValueError, match='Choose include, exclude or unresolved'):
+        transport.reply(run, state['task_handle'], bad_path)
+    config = w.load(run)
+    with h.database(db) as conn:
+        assert not any(item['task']['kind']=='publication_mapping' for item in w.accepted(conn,config).values())
+    original = w.save_decision
+    def interrupted(conn, config, task, *args, **kwargs):
+        if task['identity']=='source:fixture-1':
+            raise InterruptedError('Stopped after first mapping')
+        return original(conn, config, task, *args, **kwargs)
+    monkeypatch.setattr(w, 'save_decision', interrupted)
+    with pytest.raises(InterruptedError, match='first mapping'):
+        transport.reply(run, state['task_handle'], answer_path)
+    monkeypatch.setattr(w, 'save_decision', original)
+    with pytest.raises(ValueError, match='exact saved batch answer'):
+        transport.reply(run, state['task_handle'], bad_path)
+    result = invoke(state, value, tmp_path)
+    assert result.returncode == 0, result.stderr.decode()
+    assert json.loads(result.stdout)['phase'] == 'release_required'
+    with h.database(db) as conn:
+        mapped = [item for item in w.accepted(conn,config).values() if item['task']['kind']=='publication_mapping']
+        assert len(mapped) == 3 and all(item['receipt']['citations']==[cite] for item in mapped)
 
 
 @pytest.mark.parametrize('boundary', ['submission', 'domain_acceptance', 'decision'])

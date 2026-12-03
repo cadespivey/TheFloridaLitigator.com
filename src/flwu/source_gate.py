@@ -19,6 +19,12 @@ from flwu.baseline_capture import _validate_url
 
 PROTOCOL = "practical-civil-v1"
 MAX_BYTES = 20_000_000
+# A prepared report may fail before publication. Its projection must not
+# become prior source evidence for another review or for its own run.
+_SOURCE_FINDING_CAPTURE = (
+    "(c.run_id NOT LIKE 'workflow-report:%' OR EXISTS ("
+    "SELECT 1 FROM finalized_reports f WHERE f.capture_seq=c.seq))"
+)
 
 
 def source_id(url):
@@ -99,7 +105,13 @@ def prior_findings(conn, stream, url):
 def prior_findings_by_url(conn,stream):
     """Index the latest finding versions once per queue, not once per source."""
     latest = {}
-    for row in conn.execute('SELECT o.entity_key,o.version_id,o.citations,v.kind,v.facts FROM finding_observations o JOIN captures c ON c.seq=o.capture_seq JOIN finding_versions v USING(version_id) WHERE c.stream=? ORDER BY c.seq', (stream,)):
+    for row in conn.execute(
+        "SELECT o.entity_key,o.version_id,o.citations,v.kind,v.facts "
+        "FROM finding_observations o JOIN captures c ON c.seq=o.capture_seq "
+        "JOIN finding_versions v USING(version_id) WHERE c.stream=? "
+        f"AND {_SOURCE_FINDING_CAPTURE} ORDER BY c.seq",
+        (stream,),
+    ):
         latest[row['entity_key']] = row
     result = {}
     for row in latest.values():
@@ -260,7 +272,40 @@ def attach_text(conn, registry, receipt, text):
         raise
 
 
-def run(conn, registry, run_id, *, fetch=retrieve):
+def _retrievals(sources, completed, fetch, parallel):
+    """Prefetch bounded originals while the caller persists them in registry order."""
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import BoundedSemaphore
+
+    remaining = ((i, source) for i, source in enumerate(sources, 1) if source['id'] not in completed)
+    if not parallel:
+        for i, source in remaining:
+            yield i, source, fetch(source['url'])
+        return
+
+    limits = {}
+    pending = deque()
+    def retrieve_one(url, limit):
+        with limit:
+            return fetch(url)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for index, source in remaining:
+            url = source['url']
+            host = urlsplit(url).hostname
+            if host not in limits:
+                limits[host] = BoundedSemaphore(2)
+            pending.append((index, source, pool.submit(retrieve_one, url, limits[host])))
+            if len(pending) == 4:
+                i, item, future = pending.popleft()
+                yield i, item, future.result()
+        while pending:
+            i, item, future = pending.popleft()
+            yield i, item, future.result()
+
+
+def run(conn, registry, run_id, *, fetch=retrieve, parallel=None, first_urls=(), first_complete=None):
     """Persist after each retrieval. Repeating a run resumes without refetching."""
     target(conn, registry['stream'])
     stream, scope = gate_identity(registry['stream'])
@@ -276,14 +321,19 @@ def run(conn, registry, run_id, *, fetch=retrieve):
     latest_success = {o['source_id']: o for o in prior if o['success'] and o['capture_id'] not in corrected}
     expected_seq = prior[-1]['seq'] if prior else 0
     from flwu.acquisition import progress
-    for index, s in enumerate(registry['sources'], 1):
+    parallel = fetch is retrieve if parallel is None else parallel
+    sources = registry['sources']
+    if first_complete:
+        sources = sorted(sources, key=lambda source: source['url'] not in first_urls)
+    for index, s, response in _retrievals(sources, completed, fetch, parallel):
+        if first_complete and s['url'] not in first_urls:
+            first_complete()
+            first_complete = None
         progress('source', index=index, total=len(registry['sources']), source_id=s['id'])
-        if s['id'] in completed:
-            continue
         old = latest_success.get(s['id'])
         if old is None:
             old = legacy_source(conn, registry['stream'], s['url'])
-        meta, raw = fetch(s['url'])
+        meta, raw = response
         if meta.get('success'):
             from flwu.source_access import limitation
             blocked=limitation(s['url'],raw)
@@ -548,8 +598,12 @@ def changed_text_lines(before, after):
     return result
 
 
-def accept(conn, registry, receipt):
-    """Pin reviewed version; validate quoted evidence and optimistic finding updates."""
+def accept(conn, registry, receipt, *, check_current=None):
+    """Pin the reviewed version and validate evidence and optimistic finding updates.
+
+    The optional prepared-card guard runs inside the new decision transaction.
+    Exact recovery of an already committed receipt keeps the existing replay path.
+    """
     scope = target(conn, registry['stream'])
     required = {'source_id', 'observation_capture_id', 'sha256', 'review_protocol',
                 'reviewer', 'summary', 'review_scope', 'outcome', 'findings', 'support'}
@@ -583,6 +637,8 @@ def accept(conn, registry, receipt):
             return {'capture_id': row['capture_id'], 'seq': row['seq'], 'replayed': True}
     conn.execute('BEGIN IMMEDIATE')
     try:
+        if check_current is not None:
+            check_current()
         observed=observations(conn,registry['stream'])
         current = next((o for o in reversed(observed)
                         if o['source_id'] == receipt['source_id']), None)
@@ -650,7 +706,13 @@ def accept(conn, registry, receipt):
                     or not isinstance(finding['facts'], dict) or not isinstance(finding['citations'], list)
                     or not finding['citations'] or not all(isinstance(finding[k], str) and finding[k].strip() for k in ('key', 'kind'))):
                 raise ValueError('Finding requires key, kind, full facts, citations and expected_version')
-            prior = conn.execute('SELECT o.version_id,v.facts,v.kind FROM finding_observations o JOIN captures c ON c.seq=o.capture_seq JOIN finding_versions v USING(version_id) WHERE c.stream=? AND o.entity_key=? ORDER BY c.seq DESC LIMIT 1', (registry['stream'], finding['key'])).fetchone()
+            prior = conn.execute(
+                "SELECT o.version_id,v.facts,v.kind FROM finding_observations o "
+                "JOIN captures c ON c.seq=o.capture_seq JOIN finding_versions v USING(version_id) "
+                f"WHERE c.stream=? AND o.entity_key=? AND {_SOURCE_FINDING_CAPTURE} "
+                "ORDER BY c.seq DESC LIMIT 1",
+                (registry['stream'], finding['key']),
+            ).fetchone()
             if finding['expected_version'] != (prior['version_id'] if prior else None):
                 raise ValueError('Finding changed since review began')
             if prior and (finding['kind'] != prior['kind'] or not preserves_fields(json.loads(prior['facts']), finding['facts'])):

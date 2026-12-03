@@ -71,3 +71,36 @@ def test_progress_heartbeat_exception_release_and_distinct_databases(tmp_path, c
     assert any(e['event'] == 'acquisition_heartbeat' and e['phase'] == 'opinion_listing' for e in events)
     assert any(e['phase'] == 'interrupted_or_failed' for e in events)
     assert events[-1]['phase'] == 'completed'
+
+
+def test_source_prefetch_bounds_hosts_and_retains_registry_order():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+    from flwu.source_gate import _retrievals
+
+    sources = [dict(id=str(i), url='https://court.gov/'+str(i)) for i in range(8)]
+    active = peak = 0
+    lock, together, release = Lock(), Event(), Event()
+    def fetch(url):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(active, peak)
+            if active == 2:
+                together.set()
+        try:
+            assert release.wait(5)
+            return url
+        finally:
+            with lock:
+                active -= 1
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        result = worker.submit(list, _retrievals(sources, {'3'}, fetch, True))
+        try:
+            assert together.wait(5)
+        finally:
+            release.set()
+        rows = result.result()
+    assert peak == 2
+    assert [i for i, _, _ in rows] == [1, 2, 3, 5, 6, 7, 8]
+    assert all(source['url'] == response for _, source, response in rows)

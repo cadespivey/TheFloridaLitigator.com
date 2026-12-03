@@ -10,14 +10,12 @@ from flwu.acquisition import progress
 
 def pinned_registry(conn, registry, run_id, expanded):
     """Freeze acquisition inputs; later opinion reviews must not rewrite a run."""
-    saved = next((e for e in opinions.events(conn, registry['stream'])
-                  if e['run_id'] == run_id and e['checkpoint'] == 'update-registry'), None)
-    # Run/source lookup uses the existing capture_stream index; do not decode
-    # every prior run just to validate this pinned acquisition.
-    observations = [json.loads(row['payload'])['source_gate'] for row in conn.execute(
-        "SELECT payload FROM captures WHERE stream=? AND json_extract(payload,'$.source_gate.run_id')=? ORDER BY seq",
-        (gate.gate_identity(registry['stream'])[0], run_id))]
-    fingerprints = {o['registry_sha256'] for o in observations}
+    saved = opinions.checkpoint(conn, registry['stream'], run_id, 'update-registry')
+    where = (" FROM captures WHERE stream GLOB 'manual_research:source-gate-v1:*' "
+             "AND stream=? AND json_extract(payload,'$.source_gate.run_id')=?")
+    params = (gate.gate_identity(registry['stream'])[0], run_id)
+    fingerprints = {row[0] for row in conn.execute(
+        "SELECT DISTINCT json_extract(payload,'$.source_gate.registry_sha256')" + where, params)}
     if saved:
         expanded = saved['registry']
         if h.sha(expanded) != saved['registry_sha256']:
@@ -27,9 +25,10 @@ def pinned_registry(conn, registry, run_id, expanded):
         # if the complete ordered registry reproduces the original fingerprint.
         recovered = copy.deepcopy(registry)
         base_urls = {s['url'] for s in recovered['sources']}
-        recovered['sources'].extend(
-            {'id': gate.source_id(url), 'url': url}
-            for url in sorted({o['url'] for o in observations} - base_urls))
+        urls = {row[0] for row in conn.execute(
+            "SELECT DISTINCT json_extract(payload,'$.source_gate.url')" + where, params)}
+        recovered['sources'].extend({'id': gate.source_id(url), 'url': url}
+                                    for url in sorted(urls - base_urls))
         if fingerprints != {h.sha(recovered)}:
             raise ValueError('Cannot recover original update registry; fingerprint mismatch')
         expanded = recovered
@@ -43,13 +42,12 @@ def pinned_registry(conn, registry, run_id, expanded):
 
 
 def run(conn, registry, run_id, output, *, start=None, end=None, overlap=30,
-        page_size=50, max_pages=200, fetch=gate.retrieve):
+        page_size=50, max_pages=200, fetch=gate.retrieve, early_review=None):
     gate.target(conn, registry['stream'])
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     # The run contract pins the reporting baseline, even if a report is finalized later.
-    existing = next((e for e in opinions.events(conn, registry['stream'])
-                     if e['run_id'] == run_id and e['checkpoint'] == 'update-contract'), None)
+    existing = opinions.checkpoint(conn, registry['stream'], run_id, 'update-contract')
     requested = dict(registry_sha256=h.sha(registry), start=start, end=end, overlap=overlap,
                      page_size=page_size, max_pages=max_pages)
     if existing:
@@ -71,6 +69,8 @@ def run(conn, registry, run_id, output, *, start=None, end=None, overlap=30,
         gaps = baseline_gaps(conn, config.get('baseline_capture'))
     for gap in gaps:
         original = gap['bounds']
+        if gap['decision']['decision'] == 'deferred':
+            continue  # Acquisition alone cannot close work reserved for supplemental review.
         if gap['kind'] != 'listing_failure' or original['end'] > bounds['end']:
             continue
         if bounds['discovery_start'] <= original['discovery_start']:
@@ -103,7 +103,18 @@ def run(conn, registry, run_id, output, *, start=None, end=None, overlap=30,
         if url in opinion_urls and meta.get('success') and (not raw or not raw.startswith(b'%PDF-')):
             meta = dict(meta, success=False, error='Expected opinion PDF signature')
         return meta, raw
-    gate.run(conn, expanded, run_id, fetch=fetch_source)
+    # An early card may collect an answer. Only the final acquisition queue
+    # can admit that answer to the review history.
+    if early_review is None:
+        early_review = fetch is gate.retrieve
+    callback = None
+    if (early_review and opinion_urls and config and workflow.review_protocol(conn, config) >= 2
+            and not opinions.checkpoint(conn, registry['stream'], run_id, 'update-result')):
+        from flwu.review_batch import stage_acquired_opinions
+        def callback():
+            stage_acquired_opinions(conn, config, expanded)
+    gate.run(conn, expanded, run_id, fetch=fetch_source, parallel=fetch is gate.retrieve,
+             first_urls=opinion_urls, first_complete=callback)
     if gaps:
         current_sources = {obs['url']: obs for obs in gate.observations(conn, registry['stream'])
                            if obs['run_id'] == run_id}
@@ -112,6 +123,8 @@ def run(conn, registry, run_id, output, *, start=None, end=None, overlap=30,
         channels = {row['channel'] for row in discovery['courts'] if row['complete']}
         known = opinions.known(conn, registry['stream'])
         for gap in gaps:
+            if gap['decision']['decision'] == 'deferred':
+                continue
             key = gap['identity']
             if gap['bounds']['end'] > bounds['end']:continue
             if gap['kind'] == 'listing_failure':
@@ -192,8 +205,7 @@ def refresh_queue(conn, expanded, run_id, output, bounds, discovery):
 def save_queue(conn, registry, run_id, output, result):
     bounds, discovery = result['bounds'], result['discovery']
     derived_cache.write_bytes(output/'update-queue.json',(json.dumps(result, indent=2)+'\n').encode())
-    previous = next((e for e in reversed(opinions.events(conn, registry['stream']))
-                     if e['run_id'] == run_id and e['checkpoint'] == 'update-result'), None)
+    previous = opinions.checkpoint(conn, registry['stream'], run_id, 'update-result')
     if previous is None or previous['queue_sha256'] != h.sha(result):
         opinions.save(conn, registry['stream'], run_id, 'update-result',
                       {'kind': 'update-result', 'bounds': bounds, 'complete': result['acquisition_complete'],
@@ -203,10 +215,9 @@ def save_queue(conn, registry, run_id, output, result):
 
 def refresh(conn, registry, run_id, output):
     """Resume queue projection only from this run's saved acquisition contract."""
-    events = [e for e in opinions.events(conn, registry['stream']) if e['run_id'] == run_id]
-    contract = next((e for e in events if e['checkpoint'] == 'update-contract'), None)
-    pinned = next((e for e in events if e['checkpoint'] == 'update-registry'), None)
-    result = next((e for e in reversed(events) if e['checkpoint'] == 'update-result'), None)
+    contract = opinions.checkpoint(conn, registry['stream'], run_id, 'update-contract')
+    pinned = opinions.checkpoint(conn, registry['stream'], run_id, 'update-registry')
+    result = opinions.checkpoint(conn, registry['stream'], run_id, 'update-result')
     if not contract or not pinned or not result:
         raise ValueError('Acquisition has not completed; resume the exact standard update command')
     if contract['requested']['registry_sha256'] != h.sha(registry):

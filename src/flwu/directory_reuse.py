@@ -56,8 +56,9 @@ def _compatible(finding, person, courts):
     return True
 
 
-def basis(finding, values):
+def basis(finding, values, *, hashes=None):
     """Return inspectable proof only for one unambiguous reviewed identity."""
+    if hashes is None:hashes={}
     facts=finding['facts'];name=facts.get('name');urls=_urls(finding);matches=[]
     for path,value in sorted(values.items()):
         if value['review_status']!='reviewed':continue
@@ -73,7 +74,8 @@ def basis(finding, values):
             saved={key:copy.deepcopy(person[key]) for key in keys}
             if person.get('legacy_person_id'):saved['legacy_person_id']=person['legacy_person_id']
             if person.get('reviewed_aliases'):saved['reviewed_aliases']=copy.deepcopy(person['reviewed_aliases'])
-            matches.append(dict(path=path,directory_sha256=h.sha(value),
+            if path not in hashes:hashes[path]=h.sha(value)
+            matches.append(dict(path=path,directory_sha256=hashes[path],
                                 content_sha256=value['content_sha256'],review=copy.deepcopy(value['review']),
                                 through_capture=copy.deepcopy(value['through_capture']),person=saved,
                                 match=('stable_id' if stable else 'exact_name_and_official_url' if person['name']==name
@@ -108,17 +110,17 @@ def identity_basis(finding, values):
     return proof
 
 
-def verify(conn, config, task):
+def verify(conn, config, task, *, values=None, hashes=None):
     proof=task['inputs'].get('directory_reuse')
     if proof is None:return None
-    values=supplements(conn,config)
+    if values is None:values=supplements(conn,config)
     if task['kind']=='directory_review':
         row=conn.execute('SELECT payload FROM captures WHERE capture_id=?',(task['inputs']['capture_id'],)).fetchone()
         import json
         finding=next(f for f in json.loads(row[0])['findings'] if f['key']==task['identity'])
         expected=identity_basis(finding,{path:value for path,value in values.items() if path in task['inputs']['scopes']})
     else:
-        expected=basis(task['inputs']['finding'],values)
+        expected=basis(task['inputs']['finding'],values,hashes=hashes)
     if expected!=proof:
         raise ValueError('Reviewed directory reuse evidence changed; regenerate the publication task')
     return proof

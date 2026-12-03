@@ -9,6 +9,7 @@ from flwu import history as h, workflow as w, county_directory as cd, publicatio
 from flwu.directory_display import format_contacts, load_formats
 from flwu.evidence_binding import AcquisitionIndex
 
+DIRECTORY_TASKS = ('directory_review','directory_removal')
 
 def inputs(config, prepared):
     w.verify_projections(prepared)
@@ -21,7 +22,7 @@ def inputs(config, prepared):
     # using the reviewed before-state for this run's reproducible projection;
     # only the exact installed after-bytes qualify, never arbitrary later edits.
     with h.database(config['database']) as conn:
-        intent=next((e for e in reversed(w.events(conn,config)) if e['kind']=='integration_intent'),None)
+        intent=next((e for e in reversed(w.events(conn,config,kinds=('integration_intent',)))),None)
     if intent:
         for item in intent['files']:
             path=item['destination']
@@ -137,25 +138,66 @@ def merge_contacts(old, proposed, replacements=()):
     return result
 
 
-def current(conn, config, prepared):
+def current(conn, config, prepared, *, checked_tasks=None):
+    projections = [e for e in reversed(w.events(conn,config,kinds=('directories_prepared',)))
+                   if e['capture_id']==prepared['capture_id']]
+    if not projections:
+        return None
     _, supplements = inputs(config, prepared)
-    decisions=decision_digest(conn,config,prepared)
-    result=next((e for e in reversed(w.events(conn, config)) if e['kind']=='directories_prepared'
-                 and e['capture_id']==prepared['capture_id'] and e['input_sha256']==h.sha(supplements)
+    decisions=decision_digest(conn,config,prepared,checked_tasks=checked_tasks)
+    input_sha256=h.sha(supplements)
+    result=next((e for e in projections if e['input_sha256']==input_sha256
                  and e.get('decision_sha256')==decisions), None)
     if result:w.verify_projections(result)
     return result
 
 
-def decision_digest(conn,config,prepared):
-    done=w.accepted(conn,config)
-    return h.sha({t['packet_sha256']:done.get(t['packet_sha256']) for t in tasks(conn,config,prepared)})
+def decision_digest(conn,config,prepared, *, checked_tasks=None):
+    done=w.accepted(conn,config,task_kinds=DIRECTORY_TASKS)
+    if checked_tasks is None:
+        checked_tasks=tasks(conn,config,prepared)
+    return h.sha({t['packet_sha256']:done.get(t['packet_sha256']) for t in checked_tasks})
 
 
-def tasks(conn,config,prepared):
+def tasks(conn, config, prepared):
+    """Leave exact unfinished projections outside the authorized release."""
+    deferral = next((e for e in w.events(conn,config,kinds=('directory_publication_deferral',))
+                     if e['capture_id']==prepared['capture_id']), None)
+    deferred = set(deferral['packets']) if deferral else set()
+    for task in all_tasks(conn,config,prepared):
+        if task['packet_sha256'] not in deferred:
+            yield task
+
+
+def defer_pending(run_dir, run_id, reason):
+    """Bind the current unapproved supplement changes to private follow-up."""
+    config=w.load(run_dir)
+    if config['mode']!='publish' or config['run_id']!=run_id or not reason or not reason.strip():
+        raise ValueError('Directory deferral requires the exact publish run ID and authorization reason')
+    with w.locked(config),h.database(config['database']) as conn:
+        from flwu.workflow_report import assemble
+        queue=w.latest_queue(conn,config,refresh=True)
+        _,_,_,fingerprint=assemble(conn,config,queue)
+        prepared=next((e for e in reversed(w.events(conn,config,kinds=('report_prepared',)))
+                       if e['fingerprint']==fingerprint),None)
+        if prepared is None:
+            raise ValueError('Prepare the current report before deferring directory changes')
+        existing=next((e for e in w.events(conn,config,kinds=('directory_publication_deferral',))
+                       if e['capture_id']==prepared['capture_id']),None)
+        if existing:
+            return dict(capture_id=existing['capture_id'],deferred=len(existing['packets']))
+        done=w.accepted(conn,config,task_kinds=DIRECTORY_TASKS)
+        pending=[t for t in all_tasks(conn,config,prepared) if t['packet_sha256'] not in done]
+        event=dict(kind='directory_publication_deferral',capture_id=prepared['capture_id'],
+                   reason=reason.strip(),packets={t['packet_sha256']:t['identity'] for t in pending})
+        w.record(conn,config,event)
+        return dict(capture_id=event['capture_id'],deferred=len(pending))
+
+
+def all_tasks(conn,config,prepared):
     from flwu import directory_reuse
     issue,supplements=inputs(config,prepared)
-    done=w.accepted(conn,config)
+    done=w.accepted(conn,config,task_kinds=DIRECTORY_TASKS)
     captured=json.loads(conn.execute('SELECT payload FROM captures WHERE capture_id=?',(prepared['capture_id'],)).fetchone()[0])
     findings={f['key']:f for f in captured['findings']}
     # Only explicit, source-bound removal decisions can remove existing rows.
@@ -328,9 +370,9 @@ def refresh(run_dir, *, repair=False):
         from flwu.workflow_report import assemble
         queue=w.latest_queue(conn,config,refresh=True)
         _,_,_,fingerprint=assemble(conn,config,queue)
-        prepared=next((e for e in reversed(w.events(conn,config)) if e['kind']=='report_prepared' and e['fingerprint']==fingerprint),None)
+        prepared=next((e for e in reversed(w.events(conn,config,kinds=('report_prepared',))) if e['fingerprint']==fingerprint),None)
         if prepared is None:raise ValueError('Prepare the current report first')
-        issue,supplements=inputs(config,prepared);done=w.accepted(conn,config)
+        issue,supplements=inputs(config,prepared);done=w.accepted(conn,config,task_kinds=DIRECTORY_TASKS)
         pending=list(tasks(conn,config,prepared))
         missing=[t for t in pending if t['packet_sha256'] not in done]
         if missing:return dict(phase='directory_review',complete=False,**w.materialize(config,missing[0]))
@@ -402,7 +444,7 @@ def refresh(run_dir, *, repair=False):
         cd.load_supplements(paths)
         w.write(folder/'field-audit.json',audit,immutable=True)
         result=dict(kind='directories_prepared',capture_id=cap['capture_id'],input_sha256=h.sha(supplements),
-                    decision_sha256=decision_digest(conn,config,prepared),
+                    decision_sha256=decision_digest(conn,config,prepared,checked_tasks=pending),
                     directory_paths=paths,audit=str(folder/'field-audit.json'),changed_files=len(changed),changed_people=len(audit))
         result['projection_hashes']=w.projection_hashes(paths+[result['audit']])
         w.record(conn,config,result);w.write(Path(config['run_dir'])/'workflow'/'directories.json',result)
@@ -410,10 +452,13 @@ def refresh(run_dir, *, repair=False):
 
 
 def decision_time(conn, config, task):
-    for row in conn.execute('SELECT recorded_at,payload FROM captures WHERE stream=? ORDER BY seq DESC', (w.stream(config),)):
-        event=json.loads(row['payload'])['workflow']
-        if event['kind']=='decision' and event['packet_sha256']==task['packet_sha256']:
-            return row['recorded_at']
+    row = conn.execute(
+        "SELECT recorded_at FROM captures WHERE stream=? "
+        "AND json_extract(payload,'$.workflow.kind')='decision' "
+        "AND json_extract(payload,'$.workflow.packet_sha256')=? ORDER BY seq DESC LIMIT 1",
+        (w.stream(config),task['packet_sha256'])).fetchone()
+    if row:
+        return row['recorded_at']
     raise ValueError('Missing accepted directory review timestamp')
 
 

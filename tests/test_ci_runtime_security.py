@@ -104,3 +104,33 @@ def test_old_runtime_patch_is_verified_and_fail_closed(tmp_path, failure):
         else:
             exec(compile(code, '<runtime patch>', 'exec'), {})
             assert installed == [True]
+
+
+def test_pages_test_selection_requires_an_additive_data_only_diff(tmp_path, monkeypatch):
+    import runpy
+    import subprocess
+    select = runpy.run_path('scripts/test_pages.py')['data_only']
+    monkeypatch.chdir(tmp_path)
+    def git(*args):
+        return subprocess.check_output(['git', *args], text=True).strip()
+    git('init', '-q')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    def commit():
+        git('add', '.')
+        git('commit', '-qm', 'Fixture change')
+        return git('rev-parse', 'HEAD')
+    Path('base').write_text('base')
+    base = commit()
+    item = Path('website/updates/issue.json')
+    item.parent.mkdir(parents=True)
+    item.write_text('{}')
+    added = commit()
+    assert select(base) and not select(added)
+    assert not select('') and not select('0' * 40)
+    item.rename(item.with_name('replacement.json'))
+    commit()
+    assert not select(added)
+    Path('renderer.py').write_text('pass')
+    commit()
+    assert not select(base)

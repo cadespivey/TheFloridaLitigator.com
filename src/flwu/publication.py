@@ -109,6 +109,15 @@ def _baseline_metadata(issue):
         raise ValueError('Directory requires observation timestamp and historical limitations')
 
 
+def period_item_dates(item, start, end):
+    published = item.get('publication_date')
+    if published:
+        if not _day(start) <= _day(published) <= _day(end):
+            raise ValueError('Published item falls outside its reporting period')
+    if item.get('effective_date'):
+        _day(item['effective_date'])
+
+
 def _inclusion(issue, item):
     start, end = _day(issue['window_start']), _day(issue['window_end'])
     pub = None if item['publication_date'] is None else _day(item['publication_date'])
@@ -232,12 +241,8 @@ def _validate_issue(issue, *, preview=False):
                 raise ValueError('Item text fields must be strings')
             if version == 2:
                 _inclusion(issue, item)
-            elif item['publication_date']:
-                day = date.fromisoformat(item['publication_date'])
-                if not date.fromisoformat(issue['window_start']) <= day <= date.fromisoformat(issue['window_end']):
-                    raise ValueError('Published item falls outside its reporting period')
-            if item['effective_date']:
-                date.fromisoformat(item['effective_date'])
+            else:
+                period_item_dates(item, issue['window_start'], issue['window_end'])
             for cite in item['citations']:
                 validate_citation(cite, preview)
     if not isinstance(issue['directory'], list):
@@ -330,18 +335,22 @@ def export_capture(database, capture_id, archive, *, preview=False):
         if 'report_type' in contract:
             issue.update(schema_version=2, report_type=contract['report_type'], coverage=contract.get('coverage'))
         if 'workflow_report' in payload:
-            from flwu.publication_acceptance import acquisition_queue
+            from flwu.publication_acceptance import acquisition_queue, report_deferrals
             from flwu.publication_pending import validate as validate_pending
             from flwu.evidence_binding import AcquisitionIndex
             queue = acquisition_queue(conn, row)
-            pending = payload['workflow_report']['coverage_dispositions']
-            validate_pending(queue, pending, AcquisitionIndex(conn, row['stream'], through_seq=row['seq']))
-            coverage = dict(acquisition_complete=queue['acquisition_complete'],
-                            pending=[dict(task_id=p['task_id'],decision=p['decision'],
-                                          reason=public_coverage_reason(p['reason'])) for p in pending])
-            issue['provenance']['workflow_coverage'] = coverage
-            if not coverage['acquisition_complete']:
-                for section in issue['sections'].values():section['status'] = 'incomplete'
+            report = payload['workflow_report']
+            pending = report['coverage_dispositions']
+            deferred = report_deferrals(conn, row, queue, report)
+            validate_pending(queue, pending, AcquisitionIndex(conn, row['stream'], through_seq=row['seq']),
+                             deferred=deferred)
+            if not deferred:
+                coverage = dict(acquisition_complete=queue['acquisition_complete'],
+                                pending=[dict(task_id=p['task_id'],decision=p['decision'],
+                                              reason=public_coverage_reason(p['reason'])) for p in pending])
+                issue['provenance']['workflow_coverage'] = coverage
+                if not coverage['acquisition_complete']:
+                    for section in issue['sections'].values():section['status'] = 'incomplete'
         limits = [check['limitation'] for check in payload['checks'] if check['status'] == 'reviewed_source_limitation']
         if limits:
             # Machine-readable provenance only; no public Evidence Coverage section.

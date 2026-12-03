@@ -138,7 +138,13 @@ def main(argv: list[str] | None = None) -> int:
     opinion_revision.add_argument("--receipt", type=Path, required=True)
 
     workflow = subparsers.add_parser('workflow', help='Durable bounded update tasks and review-site assembly.')
-    workflow.add_argument('action', choices=['init', 'protocol', 'status', 'next-task', 'model-next', 'retry-publication', 'reply', 'quote', 'answer', 'maintenance-task', 'submit', 'decision', 'revise', 'repair', 'relocate', 'build', 'acquire', 'trial-init', 'export', 'integrate', 'release-plan', 'release', 'verify-deployment'])
+    workflow.add_argument('action', choices=[
+        'init', 'protocol', 'status', 'next-task', 'model-next',
+        'review-batch', 'submit-batch', 'process-batches', 'batch-events',
+        'review-source-batch', 'submit-source-batch', 'process-source-batches', 'source-batch-events',
+        'retry-publication', 'reply', 'quote', 'answer', 'maintenance-task', 'submit', 'decision',
+        'revise', 'repair', 'relocate', 'build', 'acquire', 'trial-init', 'export', 'integrate',
+        'defer-publication-pending', 'defer-directory-pending', 'release-plan', 'release', 'verify-deployment'])
     workflow.add_argument('--run-dir', type=Path, required=True)
     workflow.add_argument('--database', type=Path)
     workflow.add_argument('--registry', type=Path)
@@ -162,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
     workflow.add_argument('--receipt', type=Path)
     workflow.add_argument('--answer', type=Path, help='Short semantic answer; code supplies receipt metadata and exact citations.')
     workflow.add_argument('--task', help='Code-issued inline review task handle; no model-written paths or hashes.')
+    workflow.add_argument('--batch-size', type=int, choices=(3, 4, 5), default=4)
+    workflow.add_argument('--after-event', type=int, default=0, help='Last consumed batch notification sequence.')
     workflow.add_argument('--advance', action='store_true', help='Return next-task after a checked answer/submit/revise in this process; exact replay is safe after interruption.')
     workflow.add_argument('--repair', action='store_true', help='Rebuild damaged review-site output in a new attempt directory; preserve prior files.')
     workflow.add_argument('--predecessor', help='SHA-256 of the current accepted decision event')
@@ -170,8 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     workflow.add_argument('--deployment-run', type=int)
     workflow.add_argument('--execute', action='store_true',help='Execute the recorded ordinary Git/PR release under existing publication authorization.')
     workflow.add_argument('--merge', action='store_true',help='Authorize ordinary merge of this exact reviewed release after CI succeeds.')
-    workflow.add_argument('--wait', action='store_true',help='Wait internally for CI/deployment; preserve one process and checkpoint on timeout.')
-    workflow.add_argument('--timeout', type=int,default=1800,help='Maximum release wait in seconds (1–7200).')
+    workflow.add_argument('--wait', action='store_true',help='Wait for CI/deployment or for a batch notification.')
+    workflow.add_argument('--timeout', type=int,default=1800,help='Maximum wait in seconds (1–7200).')
     workflow.add_argument('--trial-root', type=Path)
     workflow.add_argument('--scenario', choices=['normal','unchanged','failure','duplicates','interrupted'], default='normal')
     for name in ('prepare-report','refresh-directory'):
@@ -221,6 +229,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = initialize(args.trial_root,args.run_dir,args.scenario)
             elif args.action == 'acquire':
                 result = coordinator.acquire(args.run_dir)
+            elif args.action == 'defer-publication-pending':
+                from flwu.publication_pending import defer
+                result = defer(args.run_dir, args.run_id, args.reason)
             elif args.action == 'quote':
                 from flwu.review_evidence import quote
                 if not args.guide: raise ValueError('quote requires the current --guide')
@@ -243,6 +254,39 @@ def main(argv: list[str] | None = None) -> int:
                 from flwu.review_profile import capture
                 with capture(args.run_dir, 'next'):
                     result=next_task(args.run_dir, resume=True, expansion=args.scope_expansion)
+            elif args.action in ('review-batch', 'submit-batch', 'process-batches', 'batch-events'):
+                from flwu import review_batch
+                if args.action == 'review-batch':
+                    result = (review_batch.correction(args.run_dir, args.task) if args.task else
+                              review_batch.next_batch(args.run_dir, args.batch_size, resume=True,
+                                                      expansion=args.scope_expansion))
+                elif args.action == 'submit-batch':
+                    if not args.task:
+                        raise ValueError('submit-batch requires the issued batch --task handle')
+                    result = review_batch.submit(args.run_dir, args.task,
+                                                 sys.stdin.buffer.read(review_batch.MAX_SUBMISSION_BYTES + 1))
+                elif args.action == 'batch-events':
+                    result = review_batch.events(args.run_dir, args.after_event, args.timeout if args.wait else 0)
+                else:
+                    review_batch.process(args.run_dir)
+                    return 0
+            elif args.action in ('review-source-batch', 'submit-source-batch', 'process-source-batches',
+                                 'source-batch-events'):
+                from flwu import review_batch, source_review_batch
+                if args.action == 'review-source-batch':
+                    result = (source_review_batch.correction(args.run_dir, args.task) if args.task else
+                              source_review_batch.next_batch(args.run_dir, args.batch_size))
+                elif args.action == 'submit-source-batch':
+                    if not args.task:
+                        raise ValueError('submit-source-batch requires the issued batch --task handle')
+                    result = source_review_batch.submit(
+                        args.run_dir, args.task, sys.stdin.buffer.read(review_batch.MAX_SOURCE_SUBMISSION_BYTES + 1))
+                elif args.action == 'source-batch-events':
+                    result = review_batch.events(args.run_dir, args.after_event, args.timeout if args.wait else 0,
+                                                 source=True)
+                else:
+                    source_review_batch.process(args.run_dir)
+                    return 0
             elif args.action == 'retry-publication':
                 from flwu.publication_driver import retry
                 if not args.packet:raise ValueError('retry-publication requires the current --packet checkpoint')
@@ -284,6 +328,9 @@ def main(argv: list[str] | None = None) -> int:
             elif args.action == 'build':
                 from flwu.workflow_release import build
                 result = build(args.run_dir,repair=args.repair)
+            elif args.action == 'defer-directory-pending':
+                from flwu.workflow_directory import defer_pending
+                result=defer_pending(args.run_dir,args.run_id,args.reason)
             elif args.action == 'export':
                 from flwu.workflow_release import export
                 result = export(args.run_dir)

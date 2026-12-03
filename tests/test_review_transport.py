@@ -73,7 +73,8 @@ def test_inline_card_and_semantic_instructions_identical_to_original_compiler(tm
     monkeypatch.setattr(w,'ROOT',ROOT)
     run,db,_,_=environment(tmp_path);state=transport.next_task(run);legacy=w.inspect(run,emit=True)
     with h.database(db) as conn:
-        expected=compact_review.prepare(conn,w.read(legacy['packet']))['card']
+        expected=compact_review.prepare(conn,w.read(legacy['packet']),w.load(run))['card']
+        assert expected['reporting_window'] == {'start':'2026-10-15','end':'2026-10-22'}
     assert state['review_card']==expected
     assert not set(state)&{'packet','answer_binding','answer_template','receipt_template','save_answer','save_receipt'}
     assert len(state['command'])<len(legacy['command'])

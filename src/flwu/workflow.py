@@ -69,24 +69,35 @@ def _integration_events(conn, stream_name, data_version, total_changes):
     # immutable JSON only for an unchanged, committed connection snapshot.
     return tuple(r[0] for r in conn.execute(
         "SELECT json_extract(payload,'$.workflow') FROM captures WHERE stream=? "
-        "AND json_extract(payload,'$.workflow.kind')='integration_intent' ORDER BY seq",
+        "AND stream GLOB 'workflow:*' AND json_extract(payload,'$.workflow.kind')='integration_intent' ORDER BY seq",
         (stream_name,)))
 
 
-def events(conn, config, *, kinds=None):
+def events(conn, config, *, kinds=None, task_kinds=None, packet_sha256=None):
     if kinds is not None:
         if not kinds:return []
-        if tuple(kinds)==('integration_intent',) and not conn.in_transaction:
+        if (tuple(kinds)==('integration_intent',) and not conn.in_transaction
+                and task_kinds is None and packet_sha256 is None):
             rows=_integration_events(conn,stream(config),
                                      conn.execute('PRAGMA data_version').fetchone()[0],conn.total_changes)
             return [json.loads(raw) for raw in rows]
         # Select the required event types before decoding large saved packets.
         # Read SQLite afresh each time so append/recovery checks stay authoritative.
         marks=','.join('?' for _ in kinds)
+        where = ["stream GLOB 'workflow:*'", "stream=?", "json_extract(payload,'$.workflow.kind') IN ("+marks+")"]
+        params = [stream(config), *kinds]
+        if task_kinds is not None:
+            if not task_kinds:return []
+            where.append("json_extract(payload,'$.workflow.task.kind') IN ("+
+                         ','.join('?' for _ in task_kinds)+")")
+            params.extend(task_kinds)
+        if packet_sha256 is not None:
+            where.append("coalesce(json_extract(payload,'$.workflow.packet_sha256'),"
+                         "json_extract(payload,'$.workflow.task.packet_sha256'))=?")
+            params.append(packet_sha256)
         return [json.loads(r[0]) for r in conn.execute(
-            "SELECT json_extract(payload,'$.workflow') FROM captures WHERE stream=? "
-            "AND json_extract(payload,'$.workflow.kind') IN ("+marks+") ORDER BY seq",
-            (stream(config),*kinds))]
+            "SELECT json_extract(payload,'$.workflow') FROM captures WHERE "
+            +" AND ".join(where)+" ORDER BY seq", params)]
     return [json.loads(r['payload'])['workflow'] for r in conn.execute(
         'SELECT payload FROM captures WHERE stream=? ORDER BY seq', (stream(config),))]
 
@@ -275,8 +286,7 @@ def acquire(run_dir):
     config = load(run_dir)
     from flwu.acquisition import acquisition
     with locked(config), acquisition(config['database'],config['run_id'],'workflow acquire'), h.database(config['database']) as conn:
-        pinned=any(e['run_id']==config['run_id'] and e['checkpoint']=='update-contract'
-                   for e in opinions.events(conn,config['registry']['stream']))
+        pinned = opinions.checkpoint(conn, config['registry']['stream'], config['run_id'], 'update-contract')
         baseline=h.latest_finalized(conn,config['registry']['stream'])
         if not pinned and not config['start'] and (baseline['capture_id'] if baseline else None)!=config['baseline_capture']:
             raise ValueError('Finalized baseline changed before acquisition; initialize a new workflow')
@@ -286,13 +296,20 @@ def acquire(run_dir):
             kwargs['fetch'] = Transport(config)
         queue = update.run(conn, config['registry'], config['run_id'], config['run_dir'],
                            start=config['start'], end=config['end'], **kwargs)
-        return dict(phase='acquired', acquisition_complete=queue['acquisition_complete'],
-                    publication_performed=False, queue=str(Path(config['run_dir'])/'update-queue.json'),
-                    next_command=command(config,'workflow','next-task','--run-dir',config['run_dir']))
+    from flwu import review_batch
+    if review_batch.enabled(run_dir):
+        # Resume buffered answers only after the acquisition coordinator has
+        # released its lock and committed the edition-wide queue.
+        with review_batch._inbox(run_dir) as inbox:
+            if review_batch._needs_worker(inbox):
+                review_batch._kick(config)
+    return dict(phase='acquired', acquisition_complete=queue['acquisition_complete'],
+                publication_performed=False, queue=str(Path(config['run_dir'])/'update-queue.json'),
+                next_command=command(config,'workflow','next-task','--run-dir',config['run_dir']))
 
 
 @contextmanager
-def locked(config):
+def locked(config, *, wait=False):
     from flwu.review_profile import metrics
     from time import monotonic_ns
     counters = metrics.get()
@@ -300,7 +317,7 @@ def locked(config):
     path = Path(config['run_dir'])/'workflow'/'coordinator.lock'
     with path.open('a+') as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
             raise ValueError('Workflow coordinator is active; wait for that command, do not restart it') from None
         if counters is not None:
@@ -333,10 +350,9 @@ def source_decision_history(conn, config, *, run_dir=None):
         current = read(root/'workflow'/'relocations'/lineage['contract_sha256']/'contract.json')
     decisions = {}
     for binding in reversed(bindings):
-        for decision in events(conn, binding, kinds=('decision',)):
-            if decision['kind'] == 'decision' and decision['task']['kind'] == 'source_review':
-                receipt = decision['receipt']
-                decisions[(receipt['source_id'], receipt['observation_capture_id'])] = decision
+        for decision in events(conn, binding, kinds=('decision',), task_kinds=('source_review',)):
+            receipt = decision['receipt']
+            decisions[(receipt['source_id'], receipt['observation_capture_id'])] = decision
     return decisions, len(bindings)
 
 
@@ -357,7 +373,8 @@ def verify_source_decisions(conn, config, *, run_dir=None):
 
 def review_decision(conn, config, supplied):
     """Resolve a source decision from the same run before or after its move."""
-    result = accepted(conn, config).get(supplied.get('packet_sha256'))
+    packet_sha256 = supplied.get('packet_sha256')
+    result = accepted(conn, config, packet_sha256=packet_sha256).get(packet_sha256)
     if result is None and supplied.get('kind') == 'source_review':
         history, _ = source_decision_history(conn, config)
         result = next((e for e in history.values()
@@ -367,8 +384,7 @@ def review_decision(conn, config, supplied):
 
 def latest_queue(conn, config, *, refresh=False):
     registry = config['registry']
-    saved = [e for e in opinions.events(conn, registry['stream']) if e['run_id']==config['run_id']]
-    event = next((e for e in reversed(saved) if e['checkpoint']=='update-result'), None)
+    event = opinions.checkpoint(conn, registry['stream'], config['run_id'], 'update-result')
     if event is None:
         return None
     if refresh:
@@ -385,8 +401,9 @@ def latest_queue(conn, config, *, refresh=False):
     return queue
 
 
-def accepted(conn, config):
-    return {e['packet_sha256']:e for e in events(conn, config, kinds=('decision',))}
+def accepted(conn, config, *, task_kinds=None, packet_sha256=None):
+    return {e['packet_sha256']:e for e in events(conn, config, kinds=('decision',),
+                                               task_kinds=task_kinds, packet_sha256=packet_sha256)}
 
 
 def source_correction(conn, config, queue, *, emit=False):
@@ -402,9 +419,11 @@ def source_correction(conn, config, queue, *, emit=False):
              if t.get('observation') and t['reason'] not in ('retrieval_failed','not_fetched')}
     history,_=source_decision_history(conn,config)
     for key,old in history.items():
+        if key not in pending:
+            continue
         issue=(withdrawn.get(h.sha(old['receipt']),{}).get('reason')
                or review_quality_issue(old['receipt'].get('raw_change_review')))
-        if key not in pending or not issue:continue
+        if not issue:continue
         task=old['task'];folder=projection_folder(config,'tasks')/task['packet_sha256']
         if not emit:
             return dict(phase='source_review_correction',complete=False,identity=task['identity'],
@@ -422,7 +441,7 @@ def source_correction(conn, config, queue, *, emit=False):
             # The accepted packet may bind a retired checkout. Preserve its exact
             # body locally for revise, but use current queued paths for reading.
             write(packet_path,task,immutable=True)
-            current=next(t for t in tasks(conn,config,queue)
+            current=next(t for t in tasks(conn,config,queue,include_deferred=True)
                          if t['kind']=='source_review' and t['identity']==task['identity'])
             result.update(materialize(config,current,conn))
             result['packet']=str(packet_path)
@@ -612,19 +631,37 @@ def materialize(config, task, conn=None):
                 command=task['submit_command']+' --advance', completion_checks=task['completion_checks'])
 
 
-def available_reviews(queue):
+def available_reviews(queue, deferred=()):
     """Whether the queue still owns the source/opinion stage (including exceptions)."""
     return (any(t['reason'] not in ('retrieval_failed', 'not_fetched')
+                and (not deferred or 'source:'+h.sha(t) not in deferred)
                 for t in queue['source_reviews']['tasks']) or
             any(not set(t['reasons']) & {'official_status_source_unavailable', 'opinion_download_unavailable'}
+                and (not deferred or 'opinion:'+h.sha(t) not in deferred)
                 for t in queue['opinion_reviews']['tasks']))
 
 
-def tasks(conn, config, queue):
+def opinion_packet(config, task):
+    template=copy.deepcopy(task['review_template'])
+    observation=task['source_observation']
+    template['citations']=[dict(sha256=observation['sha256'],text_sha256=observation['text_sha256'],quote='',locator='')]
+    return packet(config, 'opinion_review', task['opinion']['id'], task, template,
+                 'Read the acquired opinion and status evidence. Screen relevance; for relevant opinions '
+                 'provide supported summary, holding, disposition and author names.',
+                 checks=('Exact opinion signature and citations validated by opinion-review',))
+
+
+def tasks(conn, config, queue, *, include_deferred=False, projection=None):
     """One saved source/opinion at a time; downstream assembly is a separate stage."""
+    from flwu.publication_pending import authorized_deferrals
+
+    deferred = {}
+    if not include_deferred and config.get('mode') == 'publish':
+        _, deferred = authorized_deferrals(conn, h.sha(config), config['registry']['stream'], queue)
     available=False
     for task in queue['source_reviews']['tasks']:
-        if task['reason'] not in ('retrieval_failed', 'not_fetched'):
+        if (task['reason'] not in ('retrieval_failed', 'not_fetched')
+                and (not deferred or 'source:'+h.sha(task) not in deferred)):
             available=True
             template = copy.deepcopy(task['review_template'])
             observed = task['observation']
@@ -652,32 +689,40 @@ def tasks(conn, config, queue):
                          'Do not retype prefilled quotes or omit path/heading lines. Missing extraction remains unfinished.',
                          checks=('Exact acquisition and quoted support validated by source-gate review',))
     for task in queue['opinion_reviews']['tasks']:
-        if not set(task['reasons']) & {'official_status_source_unavailable','opinion_download_unavailable'}:
+        if (not set(task['reasons']) & {'official_status_source_unavailable','opinion_download_unavailable'}
+                and (not deferred or 'opinion:'+h.sha(task) not in deferred)):
             available=True
-            template=copy.deepcopy(task['review_template'])
-            observation=task['source_observation']
-            template['citations']=[dict(sha256=observation['sha256'],text_sha256=observation['text_sha256'],quote='',locator='')]
-            yield packet(config, 'opinion_review', task['opinion']['id'], task, template,
-                         'Read the acquired opinion and status evidence. Screen relevance; for relevant opinions '
-                         'provide supported summary, holding, disposition and author names.',
-                         checks=('Exact opinion signature and citations validated by opinion-review',))
+            yield opinion_packet(config, task)
     if available:return
     from flwu.workflow_report import tasks as report_tasks
-    yield from report_tasks(conn, config, queue)
-    done = accepted(conn, config)
-    if any(t['packet_sha256'] not in done for t in report_tasks(conn, config, queue)):
+    from flwu.publication_driver import KINDS
+    done = accepted(conn, config, task_kinds=tuple(KINDS))
+    missing = False
+    for task in report_tasks(conn, config, queue):
+        yield task
+        missing |= task['packet_sha256'] not in done
+    if missing:
         return
     from flwu.workflow_report import assemble
     _, _, _, fingerprint = assemble(conn, config, queue)
-    prepared = next((e for e in reversed(events(conn, config)) if e['kind']=='report_prepared' and e['fingerprint']==fingerprint), None)
+    prepared = next((e for e in reversed(events(conn, config, kinds=('report_prepared',)))
+                     if e['fingerprint']==fingerprint), None)
+    if projection is not None:
+        projection['prepared'] = prepared
     if prepared is None:
         return
     from flwu.workflow_directory import tasks as directory_tasks
-    yield from directory_tasks(conn, config, prepared)
-    if any(t['packet_sha256'] not in done for t in directory_tasks(conn, config, prepared)):
+    checked_tasks = []
+    for task in directory_tasks(conn, config, prepared):
+        yield task
+        checked_tasks.append(task)
+        missing |= task['packet_sha256'] not in done
+    if missing:
         return
     from flwu.workflow_directory import current as current_directories
-    directories = current_directories(conn, config, prepared)
+    directories = current_directories(conn, config, prepared, checked_tasks=checked_tasks)
+    if projection is not None:
+        projection['directories'] = directories
     if directories is not None:
         from flwu.workflow_release import tasks as release_tasks
         yield from release_tasks(conn, config, prepared, directories)
@@ -689,17 +734,25 @@ def inspect(run_dir, *, emit=False, inline=False):
         return inspect_locked(conn, config, emit=emit, inline=inline)
 
 
-def inspect_locked(conn, config, *, emit=False, inline=False, selection=None):
+def inspect_locked(conn, config, *, emit=False, inline=False, selection=None, queue=None):
     """Select once under the coordinator lock, optionally retaining the exact packet."""
+    from flwu.workflow_deployment import completed_release
+    completed = completed_release(conn, config)
+    if completed:
+        from flwu import workflow_short
+        return workflow_short.present(conn, config, latest_queue(conn, config), accepted(conn, config), completed)
     from flwu import county_baseline_link
     county_baseline_link.ensure(conn, config)
-    queue = latest_queue(conn, config, refresh=True)
+    if queue is None:
+        queue = latest_queue(conn, config, refresh=True)
     if queue is None:
         return dict(phase='acquisition', complete=False, command=acquisition_command(config),
                     explanation='No completed standard acquisition result. Resume the exact command; wait if it is active.')
     from flwu import workflow_short
+    decisions = None
     def present(result):
-        return workflow_short.present(conn, config, queue, accepted(conn, config), result)
+        saved = accepted(conn, config) if decisions is None else decisions
+        return workflow_short.present(conn, config, queue, saved, result)
     missing=next((t for t in queue['source_reviews']['tasks'] if t.get('requires_content_correction')),None)
     if missing:
         receipt=projection_folder(config,'content-corrections')/(missing['observation']['capture_id']+'.json')
@@ -714,7 +767,11 @@ def inspect_locked(conn, config, *, emit=False, inline=False, selection=None):
     # Publication tasks cannot be returned while available review evidence
     # remains. Defer their expensive evidence joins until that stage is
     # reachable; retain the same validators and reuse order at the boundary.
-    if not available_reviews(queue):
+    from flwu.publication_pending import authorized_deferrals
+    deferred = {}
+    if config.get('mode') == 'publish':
+        _, deferred = authorized_deferrals(conn, h.sha(config), config['registry']['stream'], queue)
+    if not available_reviews(queue, deferred):
         from flwu.workflow_report import reuse_mappings, reuse_coverage
         reuse_coverage(conn,config,queue)
         reuse_mappings(conn,config,queue)
@@ -723,7 +780,8 @@ def inspect_locked(conn, config, *, emit=False, inline=False, selection=None):
     # need one authoritative snapshot, not a full event replay per packet.
     checkpoints=workflow_short.unresolved(conn,config)
     exceptions=[]
-    for task in tasks(conn, config, queue):
+    projection={}
+    for task in tasks(conn, config, queue, projection=projection):
         if task['packet_sha256'] not in decisions:
             if correction and task['kind']=='source_review' and task['identity']==correction['identity']:
                 continue  # The predecessor-bound maintenance correction owns this source.
@@ -754,6 +812,16 @@ def inspect_locked(conn, config, *, emit=False, inline=False, selection=None):
                     acquisition_complete=queue['acquisition_complete'],
                     explanation='Ordinary reviews are exhausted. These sources remain unreviewed; explicit maintenance is required before completion or baseline advancement.'))
     from flwu.workflow_report import state
+    if 'prepared' in projection:
+        if projection['prepared'] is None:
+            return present(dict(phase='prepare_report',complete=False,
+                                command=command(config,'prepare-report','--run-dir',config['run_dir'])))
+        if 'directories' in projection:
+            if projection['directories'] is None:
+                return present(dict(phase='refresh_directory',complete=False,
+                                    command=command(config,'refresh-directory','--run-dir',config['run_dir'])))
+            from flwu.workflow_release import state as release_state
+            return present(release_state(conn,config,projection['prepared'],projection['directories'],emit=emit))
     return present(state(conn, config, queue, emit=emit))
 
 
@@ -762,7 +830,8 @@ def submit(run_dir, packet_path, receipt_path):
     supplied = read(packet_path)
     receipt = read(receipt_path)
     with locked(config), h.database(config['database']) as conn:
-        done = accepted(conn, config).get(supplied.get('packet_sha256'))
+        packet_sha256 = supplied.get('packet_sha256')
+        done = accepted(conn, config, packet_sha256=packet_sha256).get(packet_sha256)
         if done:
             if supplied != done['task']:
                 raise ValueError('Completed task packet was modified')
@@ -783,10 +852,12 @@ def submit(run_dir, packet_path, receipt_path):
                         if t['packet_sha256']==supplied.get('packet_sha256')), None)
         # The domain review may commit before our completion event. Only replay
         # a previously validated, durably saved submission of the exact receipt.
-        retry = next((e for e in reversed(events(conn, config))
-                      if e['kind']=='submission' and e['task']==supplied and e['receipt']==receipt), None)
-        if current is None and retry and supplied['kind'] in ('source_review','opinion_review'):
-            current = retry['task']
+        if current is None and supplied['kind'] in ('source_review','opinion_review'):
+            retry = next((e for e in reversed(events(conn, config, kinds=('submission',),
+                                                    packet_sha256=packet_sha256))
+                          if e['task']==supplied and e['receipt']==receipt), None)
+            if retry:
+                current = retry['task']
         if current is None or current != supplied:
             raise ValueError('Task packet is stale or modified; request next-task again')
         record(conn, config, dict(kind='submission', task=current, receipt=receipt))
@@ -804,15 +875,21 @@ def submit(run_dir, packet_path, receipt_path):
         else:
             from flwu.workflow_report import validate_decision
             result = validate_decision(conn, config, current, receipt)
-        event = dict(kind='decision', packet_sha256=current['packet_sha256'], task=current,
-                     receipt=receipt, validation=result)
-        saved = record(conn, config, event)
-        from flwu.workflow_short import unresolved
-        if current['packet_sha256'] in unresolved(conn,config):
-            record(conn,config,dict(kind='review_exception_resolved',packet_sha256=current['packet_sha256'],validation=result))
-        write(projection_folder(config, 'accepted')/(current['packet_sha256']+'.json'),event,immutable=True)
-        return dict(capture_id=saved['capture_id'], packet_sha256=current['packet_sha256'],
-                    next_command=command(config,'workflow','next-task','--run-dir',config['run_dir']))
+        return save_decision(conn, config, current, receipt, result)
+
+
+def save_decision(conn, config, task, receipt, validation, *, checkpoints=None):
+    event = dict(kind='decision', packet_sha256=task['packet_sha256'], task=task,
+                 receipt=receipt, validation=validation)
+    saved = record(conn, config, event)
+    from flwu.workflow_short import unresolved
+    if checkpoints is None:checkpoints=unresolved(conn, config)
+    if task['packet_sha256'] in checkpoints:
+        record(conn, config, dict(kind='review_exception_resolved', packet_sha256=task['packet_sha256'],
+                                  validation=validation))
+    write(projection_folder(config, 'accepted')/(task['packet_sha256']+'.json'), event, immutable=True)
+    return dict(capture_id=saved['capture_id'], packet_sha256=task['packet_sha256'],
+                next_command=command(config, 'workflow', 'next-task', '--run-dir', config['run_dir']))
 
 
 def submit_and_next(run_dir, packet_path, receipt_path, *, predecessor=None, reason=None):

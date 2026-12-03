@@ -63,6 +63,16 @@ def save_bytes(path, raw):
         os.fsync(stream.fileno())
 
 
+def complete_card(card):
+    return (isinstance(card,dict) and {'question','evidence','answer'}<=set(card)
+            and isinstance(card['evidence'],list) and isinstance(card['answer'],dict))
+
+
+def task_token(token):
+    return (isinstance(token,str) and 24<=len(token)<=32
+            and all(ch in '0123456789abcdef' for ch in token))
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkout',type=Path)
@@ -167,16 +177,20 @@ def main(argv=None):
         state=json.loads(raw)
         if not isinstance(state,dict) or 'phase' not in state or type(state.get('complete')) is not bool:
             raise ValueError('Next-task returned an invalid state; previous pointer preserved')
-        if state.get('review_mode')=='inline_answer':
-            card=state.get('review_card')
-            token=state.get('task_handle','')
-            if (not isinstance(card,dict) or not {'question','evidence','answer'}<=set(card)
-                    or not isinstance(card['evidence'],list) or not isinstance(card['answer'],dict)
-                    or not isinstance(token,str) or not 24<=len(token)<=32
-                    or any(ch not in '0123456789abcdef' for ch in token)
-                    or not isinstance(state.get('command'),str) or not state['command']
-                    or not isinstance(state.get('review_progress'),dict)):
-                raise ValueError('Inline task returned an incomplete card or binding; previous pointer preserved')
+        mode=state.get('review_mode')
+        if mode in ('inline_answer','inline_batch'):
+            if (not task_token(state.get('task_handle'))
+                    or not isinstance(state.get('command'),str) or not state['command']):
+                raise ValueError('Inline task returned an incomplete binding. Previous pointer preserved.')
+            if mode=='inline_answer' and (not complete_card(state.get('review_card'))
+                                          or not isinstance(state.get('review_progress'),dict)):
+                raise ValueError('Inline task returned an incomplete card. Previous pointer preserved.')
+            if mode=='inline_batch':
+                cards=state.get('cards')
+                if (not isinstance(cards,list) or not 1<=len(cards)<=5
+                        or any(not complete_card(card) or not task_token(card.get('task_handle')) for card in cards)
+                        or len({card['task_handle'] for card in cards})!=len(cards)):
+                    raise ValueError('Inline batch returned incomplete cards. Previous pointer preserved.')
         output.parent.mkdir(parents=True,exist_ok=True)
         fd,temporary=tempfile.mkstemp(prefix='.next-',dir=output.parent)
         try:
@@ -186,7 +200,7 @@ def main(argv=None):
             if os.path.exists(temporary):os.unlink(temporary)
         # The routine view already contains its complete card and one checked
         # action. Detailed execution paths remain in the private attempt logs.
-        visible=(state if state.get('review_mode')=='inline_answer' else
+        visible=(state if mode in ('inline_answer','inline_batch') else
                  dict(state,next_state=str(output),logs=str(folder)))
         print(json.dumps(visible,indent=2,ensure_ascii=False))
         return 0

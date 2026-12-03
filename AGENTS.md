@@ -59,6 +59,13 @@ opinions for the Supreme Court and all six DCAs. Do not reopen reused sources or
 create hostname/keyword-based no-change classifiers or automatic verdict scripts.
 Derived caches are computation, not evidence or completed review.
 
+The acquisition process can issue independent opinion cards while it retrieves the
+remaining sources. Follow its `opinion_cards_ready` command. A reply enters the
+run inbox immediately. The worker checks every early answer against the completed
+acquisition before saving a decision. For a source-maintenance batch, submit the
+completed receipts using the issued handles. Partial replies return the unanswered
+cards. The worker can prepare additional cards while the reviewer reads a batch.
+
 For routine source/opinion tasks read the complete inline review_card object. It includes
 acquired context, evidence IDs, prior-person references and a short answer form.
 Send the answer JSON on stdin to the returned run-local review command and task
@@ -180,6 +187,12 @@ checked retry command is for an actually corrected answer, never polling/reset.
 
 The `publication_verification` card supplies the final items and their evidence. Return each I-reference and its substantive result. Correct a named opinion through its issued reference or leave unsupported content unresolved. The coordinator reuses matching results, rebuilds affected items, and records one aggregate acceptance for the exact reviewed data and preview build. Legacy runs on protocol 1 retain their issued `publication_acceptance` form.
 
+For a supported legal change, fill the source card's optional publication candidate
+at the first review. Supply the actual prior requirement, new requirement, practical
+effect, and supporting passage. Keep issuance, effective dates and later status
+events distinct. Routine mappings reuse that text. Resolve a date or identity
+question on the issued card before the report is assembled.
+
 After content approval, code finalizes/exports/integrates publish-mode data. Execute
 the returned workflow release command only under existing publication authorization.
 Its --execute enables ordinary Git/PR actions; --merge enables ordinary merge after
@@ -189,6 +202,17 @@ failed CI, authentication/concurrent edits and live-byte mismatches preserve the
 recorded branch/PR and an incomplete checkpoint. Only publication_complete means
 verified live deployment. Preview never writes production data. Legacy manual
 receipt/release APIs remain explicit maintenance, not the standard procedure.
+
+The release manifest binds each exported file to its approved digest. The release
+worker can reuse a commit check for the same repository, PR, commit and manifest.
+New evidence, a correction or a changed policy requires fresh validation. The
+Pages build selects publication tests for a proven data-only Git diff and rebuilds
+the archive from the candidate commit. Other diffs use the full suite.
+
+When the user expressly authorizes publication of the supported portion, use the
+run-bound deferral command for the named scope. Keep the saved evidence and
+remaining work in the private run record. Public entries describe the supported
+legal or personnel change.
 
 See [DETERMINISTIC_PUBLICATION.md](docs/workflow/DETERMINISTIC_PUBLICATION.md).
 

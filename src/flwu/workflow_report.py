@@ -15,13 +15,7 @@ from flwu import workflow as w
 def requirements(conn, config):
     seq = conn.execute('SELECT coalesce(max(seq),0) FROM captures').fetchone()[0]
     row = {'stream':config['registry']['stream'], 'seq':seq}
-    required = pa.requirements(conn, row)
-    for identity, requirement in required.items():
-        payload = json.loads(conn.execute('SELECT payload FROM captures WHERE seq=?', (requirement['capture_seq'],)).fetchone()[0])
-        finding = next(f for f in payload['findings'] if
-                       ('opinion:'+f['key'] if f['kind']=='opinion' else 'source:'+f['key'])==identity)
-        requirement['finding'] = finding
-    return required
+    return pa.requirements(conn, row, include_findings=True)
 
 
 def mapping_template(identity, requirement):
@@ -40,13 +34,13 @@ def mapping_template(identity, requirement):
                 inventories=[], personnel=[], removals=[])
 
 
-def tasks(conn, config, queue):
-    from flwu import directory_reuse
+def coverage_tasks(conn, config, queue):
     # Available unread sources are handled by the source/opinion stages, never
     # offered an easy failure/exclusion receipt here.
     pending = pp.pending(queue)
+    _, deferred = pp.authorized_deferrals(conn, h.sha(config), config['registry']['stream'], queue)
     for identity, item in sorted(pending.items()):
-        if identity.startswith(('source:','opinion:')) and not item['unavailable']:
+        if identity in deferred or (identity.startswith(('source:','opinion:')) and not item['unavailable']):
             continue
         inputs = dict(task=item['task'], unavailable=item['unavailable'])
         if identity.startswith('unregistered_source:'):
@@ -61,7 +55,14 @@ def tasks(conn, config, queue):
                        'be called no-change. Available evidence requires quoted support. Resolve material '
                        'effective-date questions rather than excluding them to clear the queue.',
                        checks=('Every pending acquisition task reconciled against saved queue',))
-    done=w.accepted(conn,config);directory_values=None
+
+
+def tasks(conn, config, queue, *, directory_values=None, directory_hashes=None):
+    from flwu import directory_reuse
+
+    if directory_hashes is None:directory_hashes={}
+    yield from coverage_tasks(conn, config, queue)
+    done=w.accepted(conn,config,task_kinds=('publication_mapping',))
     for identity, requirement in sorted(requirements(conn, config).items()):
         requirement['reporting_window']=queue['bounds']
         task=w.packet(config, 'publication_mapping', identity, requirement,
@@ -76,7 +77,8 @@ def tasks(conn, config, queue):
         if (finding['kind'] in ('judge','clerk') and task['packet_sha256'] not in done
                 and not facts.get('counties') and not facts.get('court_ids')):
             if directory_values is None:directory_values=directory_reuse.supplements(conn,config)
-            task=directory_reuse.bind(config,task,done,directory_reuse.basis(finding,directory_values))
+            task=directory_reuse.bind(config,task,done,
+                directory_reuse.basis(finding,directory_values,hashes=directory_hashes))
         yield task
 
 
@@ -128,7 +130,7 @@ def validate_records(conn, config, records, *, index=None):
             validate_person_identity(dict(name=facts['name'],citation=identity_citation))
 
 
-def validate_decision(conn, config, task, receipt, *, index=None):
+def validate_decision(conn, config, task, receipt, *, index=None, directory_values=None, directory_hashes=None):
     if task['kind']=='coverage_review':
         proof = validate_pending_one(conn,config,w.latest_queue(conn,config),receipt,index=index)
         result = {'validated':'pending_disposition'}
@@ -141,7 +143,7 @@ def validate_decision(conn, config, task, receipt, *, index=None):
     req = task['inputs']; f = req['finding']
     if req.get('directory_reuse'):
         from flwu import directory_reuse
-        directory_reuse.verify(conn,config,task)
+        directory_reuse.verify(conn,config,task,values=directory_values,hashes=directory_hashes)
     if receipt['finding_id']!=task['identity'] or receipt['version']!=req['version']:
         raise ValueError('Stale publication finding/version')
     if not isinstance(receipt['reason'],str) or not receipt['reason'].strip():
@@ -161,6 +163,9 @@ def validate_decision(conn, config, task, receipt, *, index=None):
             raise ValueError('Included candidate needs title, summary and section')
         from flwu.editorial import validate_change
         validate_change(candidate,receipt['citations'])
+        window = req.get('reporting_window') or config
+        if window.get('start') and window.get('end'):
+            pub.period_item_dates(candidate, window['start'], window['end'])
         if req['summary'] and req['summary'] not in candidate['summary']:
             raise ValueError('Retain the accepted opinion summary')
         if f['kind']=='opinion' and any(candidate.get(k)!=f['facts'][k] for k in ('holding','disposition','authors')):
@@ -190,15 +195,21 @@ def validate_decision(conn, config, task, receipt, *, index=None):
 
 
 def decisions(conn, config, queue, *, index=None):
-    done=w.accepted(conn,config);mapped=[];pending=[]
+    from flwu import directory_reuse
+
+    _, deferred = pp.authorized_deferrals(conn, h.sha(config), config['registry']['stream'], queue)
+    done=w.accepted(conn,config,task_kinds=('publication_mapping','coverage_review'));mapped=[];pending=list(deferred.values())
     index = index if index is not None else AcquisitionIndex(conn, config['registry']['stream'])
-    for task in tasks(conn,config,queue):
+    directory_values = directory_reuse.supplements(conn, config)
+    directory_hashes = {}
+    for task in tasks(conn,config,queue,directory_values=directory_values,directory_hashes=directory_hashes):
         event=done.get(task['packet_sha256'])
         if event is None:
             raise ValueError('Unfinished workflow task: '+task['kind']+' '+task['identity'])
-        validate_decision(conn,config,task,event['receipt'],index=index)
+        validate_decision(conn,config,task,event['receipt'],index=index,
+                          directory_values=directory_values,directory_hashes=directory_hashes)
         (pending if task['kind']=='coverage_review' else mapped).append(event['receipt'])
-    pp.validate(queue,pending,index)
+    pp.validate(queue,pending,index,deferred=deferred)
     return mapped,pending
 
 
@@ -208,14 +219,12 @@ def reuse_coverage(conn, config, queue):
     This creates no legal review/finding and never advances the report baseline.
     Every migrated receipt is validated again under the current contract.
     """
-    done = w.accepted(conn, config)
+    done = w.accepted(conn, config, task_kinds=('coverage_review',))
     prior = {e['task']['identity']: e for e in done.values()
              if e['task']['kind'] == 'coverage_review'}
     index = AcquisitionIndex(conn, config['registry']['stream'])
     count = 0
-    for task in tasks(conn, config, queue):
-        if task['kind'] != 'coverage_review':
-            continue
+    for task in coverage_tasks(conn, config, queue):
         if task['packet_sha256'] in done:
             completed = done[task['packet_sha256']]
             if completed.get('reuse', {}).get('policy') in ('reviewed_supplement','unchanged_failure_receipt'):
@@ -369,18 +378,20 @@ def reuse_mappings(conn,config,queue):
     payload=json.loads(row['payload'])
     contract=payload.get('workflow_report',{}).get('contract_sha256')
     old={}
-    saved_rows = (conn.execute('SELECT payload FROM captures WHERE stream=? AND seq<? ORDER BY seq',
-                              ('workflow:'+contract,row['seq'])) if contract else ())
+    saved_rows = (conn.execute(
+        "SELECT json_extract(payload,'$.workflow') FROM captures WHERE stream=? AND seq<? "
+        "AND json_extract(payload,'$.workflow.kind')='decision' "
+        "AND json_extract(payload,'$.workflow.task.kind')='publication_mapping' ORDER BY seq",
+        ('workflow:'+contract,row['seq'])) if contract else ())
     for saved in saved_rows:
-        event=json.loads(saved['payload']).get('workflow',{})
-        if event.get('kind')=='decision' and event['task']['kind']=='publication_mapping':
-            old[event['task']['identity']]=event
+        event=json.loads(saved[0])
+        old[event['task']['identity']]=event
     acceptance=conn.execute('SELECT manifest,manifest_sha256 FROM publication_acceptances WHERE capture_id=? ORDER BY accepted_at DESC LIMIT 1',
                             (baseline,)).fetchone()
     manifest=json.loads(acceptance['manifest']) if acceptance else None
     if manifest is not None and (h.sha(manifest)!=acceptance['manifest_sha256'] or manifest['capture_id']!=baseline):
         raise ValueError('Baseline acceptance checksum or capture mismatch')
-    done=w.accepted(conn,config);count=0
+    done=w.accepted(conn,config,task_kinds=('publication_mapping',));count=0
     index = None; known = None
     for task in tasks(conn,config,queue):
         if task['kind']!='publication_mapping':continue
@@ -444,7 +455,8 @@ def reuse_mappings(conn,config,queue):
                                reason='Unchanged opinion already included in the last finalized report; its publication date precedes this reporting period.')
                 policy='previously_published_unchanged_opinion'
             else:continue
-        validate_decision(conn,config,task,receipt)
+        if index is None:index=AcquisitionIndex(conn,config['registry']['stream'])
+        validate_decision(conn,config,task,receipt,index=index)
         event=dict(kind='decision',packet_sha256=task['packet_sha256'],task=task,receipt=receipt,
                    validation={'validated':'publication_mapping_reuse'},
                    reuse=dict(baseline_capture=baseline,decision_sha256=h.sha(prior),policy=policy))
@@ -455,7 +467,42 @@ def reuse_mappings(conn,config,queue):
     return count
 
 
+def restore_directory_link_evidence(person, baseline):
+    """Keep an unchanged reviewed link bound to its pinned baseline citation."""
+    if not baseline or (baseline['kind'], baseline['facts'].get('name')) != (
+            person['kind'], person['facts'].get('name')):
+        return person
+    links = person['facts'].get('public_links', {})
+    baseline_links = baseline['facts'].get('public_links', {})
+    if not isinstance(links, dict):
+        return person
+    restored = {}
+    citations = list(person['citations'])
+    for role, link in links.items():
+        if not isinstance(link, dict) or not link.get('quote') or not link.get('url'):
+            continue
+        if any(c['url'] == link['url'] and c.get('quote') == link['quote'] for c in citations):
+            continue
+        previous = baseline_links.get(role)
+        if not previous or previous['url'] != link['url'] or not previous.get('quote'):
+            continue
+        citation = next((c for c in baseline['citations']
+                         if c['url'] == previous['url'] and c.get('quote') == previous['quote']), None)
+        if citation is not None:
+            restored[role] = previous
+            if citation not in citations:
+                citations.append(citation)
+    if not restored:
+        return person
+    return dict(person, facts=dict(person['facts'], public_links={**links, **restored}),
+                citations=citations)
+
+
 def assemble(conn, config, queue):
+    from flwu.review_batch import require_drained
+    from flwu import source_review_batch
+    require_drained(config)
+    source_review_batch.require_drained(config)
     if w.source_correction(conn,config,queue) is not None:
         raise ValueError('Finish source_review_correction before preparing or publishing the current report')
     # Reuse only within this read-only pass; the next command builds a fresh
@@ -475,6 +522,7 @@ def assemble(conn, config, queue):
                 if roster['inventory_key'] in records:
                     records[roster['inventory_key']]['facts']['entities']=copy.deepcopy(roster['people'])
     req=requirements(conn,config);dispositions=[];new={}
+    restored_link_evidence={}
     for receipt in mapped:
         f=req[receipt['finding_id']]['finding'];key=None
         if receipt['decision']=='include':
@@ -483,7 +531,10 @@ def assemble(conn, config, queue):
             records[key]=dict(key=key,kind='candidate',facts=facts,citations=receipt['citations'])
         elif receipt['decision']=='include_directory':
             key=f['key'] if f['key'].startswith('person-') else 'person-'+f['key']
-            new[key]=dict(f,key=key)
+            person=dict(f,key=key)
+            new[key]=restore_directory_link_evidence(person,records.get(key))
+            if new[key] is not person:
+                restored_link_evidence[key]=h.sha(new[key])
         for r in receipt['inventories']+receipt['personnel']:
             if r['key'] in new and new[r['key']]!=r:
                 raise ValueError('Conflicting projections for stable identity: '+r['key'])
@@ -491,17 +542,33 @@ def assemble(conn, config, queue):
         dispositions.append(dict(finding_id=receipt['finding_id'],version=receipt['version'],decision=receipt['decision'],
                                  candidate_key=key,reason=receipt['reason'],citations=receipt['citations']))
     records.update(new)
+    removed = set()
+    directories = None
     for receipt in mapped:
         for removal in receipt['removals']:
-            old=records.get(removal['person_id'])
-            if old is None or old['kind'] not in ('judge','clerk'):
+            person_id = removal['person_id']
+            if person_id in removed:
+                raise ValueError('Duplicate directory removal for ' + person_id)
+            removed.add(person_id)
+            old=records.get(person_id)
+            if old is None:
+                from flwu import directory_reuse
+                from flwu.county_directory import identity_aliases
+                if directories is None:directories=directory_reuse.supplements(conn,config)
+                names = {p['name'] for value in directories.values() for p in value['people']
+                         if person_id == p['id'] or person_id in identity_aliases(p)}
+            else:
+                names = {old['facts']['name']} if old['kind'] in ('judge','clerk') else set()
+            if len(names) != 1:
                 raise ValueError('Removal must identify an existing person')
-            if old['facts']['name'] not in ' '.join(c['quote'] for c in removal['citations']):
+            if next(iter(names)) not in ' '.join(c['quote'] for c in removal['citations']):
                 raise ValueError('Removal evidence must identify the actual person')
-            del records[removal['person_id']]
+            if old is None:
+                continue  # The bound directory-removal step owns this directory-only record.
+            del records[person_id]
             # Membership transfer is mechanical after the named departure was
             # explicitly reviewed. Never leave an orphaned roster identity.
-            identity=removal['person_id'].removeprefix('person-')
+            identity=person_id.removeprefix('person-')
             for inventory in records.values():
                 if inventory['kind']=='source_inventory':
                     inventory['facts']['entities']=[e for e in inventory['facts'].get('entities',[]) if e['id']!=identity]
@@ -518,7 +585,10 @@ def assemble(conn, config, queue):
     people={r['key']:(r['facts'].get('name'),r['kind']) for r in records.values() if r['kind'] in ('judge','clerk')}
     if people!=roster:
         raise ValueError('Complete the explicit roster/person projections; no inferred removals or unrostered people')
-    fingerprint=h.sha(dict(queue=queue,mappings=mapped,pending=pending,baseline=latest['capture_id'] if latest else None))
+    inputs=dict(queue=queue,mappings=mapped,pending=pending,baseline=latest['capture_id'] if latest else None)
+    if restored_link_evidence:
+        inputs['restored_directory_link_evidence']=restored_link_evidence
+    fingerprint=h.sha(inputs)
     return records,dispositions,pending,fingerprint
 
 
@@ -550,7 +620,7 @@ def prepare(run_dir, *, repair=False):
         if queue is None:raise ValueError('Finish acquisition first')
         records,dispositions,pending,fingerprint=assemble(conn,config,queue)
         folder=Path(config['run_dir'])/'workflow'/'reports'/fingerprint
-        previous=next((e for e in reversed(w.events(conn,config)) if e['kind']=='report_prepared' and e['fingerprint']==fingerprint),None)
+        previous=next((e for e in reversed(w.events(conn,config,kinds=('report_prepared',))) if e['fingerprint']==fingerprint),None)
         if repair:w.preserve_attempt(conn,config,folder)
         report=render(records,queue)
         contract=dict(window_start=queue['bounds']['start'],window_end=queue['bounds']['end'],tasks=[])
@@ -558,8 +628,12 @@ def prepare(run_dir, *, repair=False):
         payload=dict(status='ready_for_review',contract=contract,drafts=[],findings=sorted(records.values(),key=lambda r:r['key']),
                      checks=[dict(id='validated-workflow-assembly',status='verified',checked_at=queue_timestamp(conn,config),hashes=[h.sha(report)])],
                      workflow_report=dict(contract_sha256=h.sha(config),fingerprint=fingerprint,acquisition_complete=queue['acquisition_complete'],coverage_dispositions=pending))
+        authorization, deferred = pp.authorized_deferrals(conn, h.sha(config), config['registry']['stream'], queue)
+        if deferred:
+            payload['workflow_report']['deferral_sha256'] = authorization
         if w.review_protocol(conn, config) >= 2:
             payload['workflow_report']['verification_protocol'] = 2
+        if deferred or w.review_protocol(conn, config) >= 2:
             payload['workflow_report']['open_acquisition_gaps'] = pp.open_gaps(queue, pending)
         cap=h.record(conn,stream=config['registry']['stream'],mode='manual_research',scope=gate_scope(conn,config),
                      run_id='workflow-report:'+h.sha(config)+':'+fingerprint,payload=payload,artifacts={h.sha(report):report})
@@ -600,7 +674,7 @@ def queue_timestamp(conn,config):
 
 def state(conn,config,queue,*,emit=False):
     records,dispositions,pending,fingerprint=assemble(conn,config,queue)
-    prepared=next((e for e in reversed(w.events(conn,config)) if e['kind']=='report_prepared' and e['fingerprint']==fingerprint),None)
+    prepared=next((e for e in reversed(w.events(conn,config,kinds=('report_prepared',))) if e['fingerprint']==fingerprint),None)
     if prepared is None:
         return dict(phase='prepare_report',complete=False,command=w.command(config,'prepare-report','--run-dir',config['run_dir']))
     from flwu.workflow_directory import state as directory_state
