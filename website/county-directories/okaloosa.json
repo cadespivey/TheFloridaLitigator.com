@@ -1,5 +1,5 @@
 {
-  "content_sha256": "7287816bf36fb0a0f608888d8509e2579e72c5875bd0f041e620f9d71740fe05",
+  "content_sha256": "e3ce02fbd66a3e7c89bac384f6de6f9c6bf64d855df9794f13fdd8efb1963d15",
   "county": "Okaloosa",
   "courts": [
     {
@@ -241,24 +241,6 @@
         "assistant": [],
         "office": [
           {
-            "fact_path": "fields.office_phone.value",
-            "label": "Phone",
-            "lines": [
-              "Crestview: 850-689-5000, option 4",
-              "Fort Walton Beach: 850-651-7200, option 4"
-            ]
-          },
-          {
-            "fact_path": "fields.office_address.value",
-            "label": "Address",
-            "lines": [
-              "Okaloosa County Courthouse",
-              "101 East James Lee Blvd.",
-              "Crestview, FL 32536"
-            ],
-            "type": "address"
-          },
-          {
             "fact_path": "fields.office_contact.value",
             "label": "Contact",
             "lines": [
@@ -274,6 +256,65 @@
               "Fort Walton Beach, FL 32547"
             ],
             "type": "address"
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Annex phone",
+            "lines": [
+              "(850) 651-7200"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Phone",
+            "lines": [
+              "(850) 689-5000"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Annex address",
+            "lines": [
+              "1940 Lewis Turner Blvd.",
+              "Ft. Walton Beach, FL 32547"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Email customer service url",
+            "lines": [
+              "https://okaloosaclerk.com/contact-us/email-customer-service/"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Address",
+            "lines": [
+              "101 East James Lee Blvd.",
+              "Crestview, FL 32536"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Hours",
+            "lines": [
+              "Monday – Friday",
+              "8:30am to 4:30pm"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Public records request url",
+            "lines": [
+              "https://okaloosaclerk.com/contact-us/public-records-request/"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Text customer service url",
+            "lines": [
+              "https://okaloosaclerk.com/contact-us/text-customer-service-2/"
+            ]
           }
         ]
       },
@@ -287,18 +328,37 @@
       "dates": null,
       "id": "okaloosa-brad-embry",
       "kind": "Clerk",
+      "legacy_person_id": "person-brad-e-embry-1db919847d38",
       "name": "Brad E. Embry",
       "procedure_url": null,
       "profile_url": "https://okaloosaclerk.com/",
+      "reviewed_aliases": [
+        {
+          "canonical_name": "Brad E. Embry",
+          "decision_sha256": "52aad84cdca41235153493c62b6107a74d13a35f5ba3110bd918d00262046451",
+          "id": "person-brad-e-embry-1db919847d38",
+          "name": "Brad E. Embry"
+        }
+      ],
       "source_observation": {
-        "capture_id": "38a42502b85287668b54de49a1eeb239c8da2184b989f37858ab1bc3d3419e20",
-        "capture_seq": 7563,
-        "recorded_at": "2026-10-19T22:40:05.449455+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
           "retrieved_at": "2026-10-19T22:38:33.213Z",
           "sha256": "1d23bfcc323f6ce4d68417ef7057418fc47969ea190fd61f97fca0d0c922a298",
+          "url": "https://okaloosaclerk.com/"
+        },
+        {
+          "retrieved_at": "2026-12-20T18:39:34.837559+00:00",
+          "sha256": "03bb4263bc5831f68e31bf751ba8d48191945bd28191ac44a7c4abcb7f9be5af",
+          "url": "https://okaloosaclerk.com/"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:45:54.381865+00:00",
+          "sha256": "a3cb770597fbe34465bb08d25059957348acd49ed8be3f54a8dad277316874c5",
           "url": "https://okaloosaclerk.com/"
         }
       ]
@@ -398,9 +458,9 @@
         }
       ],
       "source_observation": {
-        "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-        "capture_seq": 475406,
-        "recorded_at": "2026-11-17T14:54:17.724168+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
@@ -1342,17 +1402,17 @@
     }
   ],
   "review": {
-    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Reuse the saved county/court placement and existing directory identity. Preserve established county assignments and absent contacts. Name variants use the saved explicit placement where supplied. Per-mapping verification was not repeated; final directory validation remains required.",
-    "reviewed_at": "2026-11-17T15:02:32.095479+00:00",
-    "reviewed_by": "Saved directory placement under user verification waiver"
+    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Transferred reviewed facts to exact stable identities; untouched fields and county assignments are preserved.",
+    "reviewed_at": "2026-12-31T16:29:32.088591+00:00",
+    "reviewed_by": "Code projection of reviewed personnel facts"
   },
   "review_status": "reviewed",
   "schema_version": 1,
   "stream": "manual_research:weekly-seven:10482dcc31f6",
   "through_capture": {
-    "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-    "recorded_at": "2026-11-17T14:54:17.724168+00:00",
+    "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+    "recorded_at": "2026-12-31T16:26:04.440055+00:00",
     "research_status": "ready_for_review",
-    "seq": 475406
+    "seq": 668905
   }
 }
