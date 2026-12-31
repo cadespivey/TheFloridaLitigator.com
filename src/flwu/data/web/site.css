@@ -133,3 +133,12 @@ footer p{max-width:none}
 
 /* Keep the complete creator block within the About page's prose measure. */
 body[data-page="about"] .creator-profile{max-width:68ch}
+/* A dated statutory alert is deliberately outside the date-filtered archive. */
+.statutory-alert{margin:1.5rem 0;padding:1.25rem 1.4rem;scroll-margin-top:1rem;border:1px solid #d8ded9;border-left:3px solid #173f3b;background:#f4f7f5;border-radius:3px}
+.statutory-alert:focus-visible{outline:3px solid #b16b1b;outline-offset:3px}
+.statutory-alert h2{font-size:23px;margin:.35rem 0 1rem;padding:0;border:0;color:#173f3b;text-wrap:pretty}
+.statutory-alert .eyebrow{margin:0;color:#3b5c54;font-weight:700}
+.statutory-alert .alert-sources{font-size:14px}
+.statutory-alert .alert-scope{margin:0}
+@media(max-width:600px){.statutory-alert{padding:1rem}.statutory-alert h2{font-size:21px}}
+@media print{.statutory-alert{break-inside:avoid}}

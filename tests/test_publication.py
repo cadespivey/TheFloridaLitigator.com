@@ -375,3 +375,29 @@ def test_interrupted_export_leaves_no_partial_issue_and_retries(tmp_path, monkey
     target = export_capture(db, capture, archive)
     validate_issue(json.loads(target.read_bytes()))
     assert export_capture(db, capture, archive) == target
+
+
+def test_statutory_alert_is_separate_from_date_filtered_weekly_archive(tmp_path):
+    from bs4 import BeautifulSoup
+
+    issue = example_issue()
+    source = archive(tmp_path, issue)
+    saved = (source / (issue['id'] + '.json')).read_bytes()
+    built = build_site(source, tmp_path / 'site', preview=True)
+    home = BeautifulSoup((built / 'index.html').read_text(), 'html.parser')
+    alert = home.select_one('#diversity-jurisdiction-2026-12-31')
+    assert alert['aria-labelledby'] == alert.h2['id']
+    assert alert.select_one('time')['datetime'] == '2026-12-31'
+    assert 'SPECIAL STATUTORY ALERT' in alert.get_text()
+    assert 'not a final ruling' in alert.get_text()
+    assert alert.find('a', href='#diversity-jurisdiction-2026-12-31')
+    assert len(alert.select('.alert-sources a[href^="https://"]')) == 5
+    assert alert.find_next_sibling('form')['id'] == 'period-form'
+    assert not home.select('#report .statutory-alert')
+    for page in ('directory.html', 'about.html'):
+        html = BeautifulSoup((built / page).read_text(), 'html.parser')
+        assert not html.select('.statutory-alert')
+    payload = json.loads((built / home.select_one('#archive-data')['href']).read_text())
+    assert [i['id'] for i in payload['issues']] == [issue['id']]
+    assert set(payload['issues'][0]['sections']) == {key for key, _ in SECTIONS}
+    assert (source / (issue['id'] + '.json')).read_bytes() == saved
