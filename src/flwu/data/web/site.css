@@ -142,3 +142,37 @@ body[data-page="about"] .creator-profile{max-width:68ch}
 .statutory-alert .alert-scope{margin:0}
 @media(max-width:600px){.statutory-alert{padding:1rem}.statutory-alert h2{font-size:21px}}
 @media print{.statutory-alert{break-inside:avoid}}
+
+/* Keep native date controls inside their grid tracks, including iOS WebKit.
+   Explicit border-box sizing and appearance prevent the native widget's
+   intrinsic width/height from overriding the same-size action controls. */
+.date-fields{gap:.75rem;align-items:end}
+.date-fields label{display:flex;flex-direction:column;gap:.25rem;min-inline-size:0}
+.date-fields input[type=date],.date-fields>button{
+  box-sizing:border-box;display:block;width:100%;max-width:100%;min-width:0;
+  inline-size:100%;max-inline-size:100%;min-inline-size:0;
+  height:auto;min-height:max(46px,2.9em);padding:.6em .7em;
+  font-size:max(16px,.875rem);line-height:1.4
+}
+.date-fields input[type=date]{
+  -webkit-appearance:none;appearance:none;margin:0;text-align:left
+}
+.date-fields input[type=date]::-webkit-date-and-time-value{margin:0;min-width:0;text-align:left}
+.date-fields input[type=date]::-webkit-datetime-edit{min-width:0;padding:0}
+.date-fields>button{white-space:normal}
+.quick-search>div{align-items:stretch}
+.quick-search input{flex:1 1 0;min-inline-size:0;min-width:0}
+.quick-search input,.quick-search button{
+  font-size:max(16px,.875rem);min-height:max(46px,2.9em);line-height:1.4;padding:.6em .7em
+}
+.quick-search button{flex:0 0 auto}
+.quick-ranges{gap:.25rem .8rem}
+.quick-ranges button{padding:.35rem .1rem;min-height:44px;white-space:normal}
+@media(max-width:850px){
+  .date-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .masthead{margin-bottom:1.5rem}
+}
+@media(max-width:374px){.date-fields{grid-template-columns:minmax(0,1fr)}}
+/* Anchor menus below the complete masthead, not the clicked row: wrapped
+   navigation on phones must leave its other links accessible while open. */
+.masthead .court-links{top:100%;margin-top:.35rem}
