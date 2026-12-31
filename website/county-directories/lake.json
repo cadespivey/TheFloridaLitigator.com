@@ -1,5 +1,5 @@
 {
-  "content_sha256": "e8d011d754f8b377717a63a57e0d9cec78534c91a09b8e85bce5ff0b43da7d45",
+  "content_sha256": "3f6402f042085c9bd44e857ab202ac61f485e17806cbbb3e5efc1230339b2b84",
   "county": "Lake",
   "courts": [
     {
@@ -133,28 +133,21 @@
       "contacts": {
         "assistant": [
           {
-            "fact_path": "fields.assistant_name.value",
-            "label": "Name",
-            "lines": [
-              "Kaleena Hernandez"
-            ]
-          },
-          {
             "fact_path": "fields.assistant_contact.value",
             "label": "Contact",
             "lines": [
               "352-742-3849 — shared office telephone"
             ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant name",
+            "lines": [
+              "Kaleena Hernandez"
+            ]
           }
         ],
         "office": [
-          {
-            "fact_path": "fields.chambers_phone.value",
-            "label": "Phone",
-            "lines": [
-              "352-742-3849"
-            ]
-          },
           {
             "fact_path": "fields.chambers_address.value",
             "label": "Address",
@@ -169,6 +162,34 @@
             "lines": [
               "352-253-4415"
             ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Phone",
+            "lines": [
+              "(352) 742-3849"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Fax",
+            "lines": [
+              "(352) 253-4415"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Url",
+            "lines": [
+              "https://www.circuit5.org/general-magistrate-arlene-vellon/"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Role",
+            "lines": [
+              "General Magistrate"
+            ]
           }
         ]
       },
@@ -181,18 +202,37 @@
       "dates": null,
       "id": "lake-arlene-vellon",
       "kind": "General magistrate",
+      "legacy_person_id": "person-arlene-m-vell-n-c535e1d7d02d",
       "name": "Arlene Vellón",
       "procedure_url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/lake-county-judicial-officers/",
       "profile_url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/lake-county-judicial-officers/",
+      "reviewed_aliases": [
+        {
+          "canonical_name": "Arlene Vellón",
+          "decision_sha256": "ecd8198f8db33f3f5cf153080163dc6cc95ec5370462028228c0a36b49cafadc",
+          "id": "person-arlene-m-vell-n-c535e1d7d02d",
+          "name": "Arlene M. Vellón"
+        }
+      ],
       "source_observation": {
-        "capture_id": "513462546e106efa0000cc24dccc6038ffce8c58f46226de32df102c714459ea",
-        "capture_seq": 7173,
-        "recorded_at": "2026-10-19T14:04:45.811198+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
           "retrieved_at": "2026-10-19T13:29:51.310Z",
           "sha256": "2f18320f003f686a27a9600f4a7a73edfcacb9b9e3f0ef1dec290048f469f978",
+          "url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/lake-county-judicial-officers/"
+        },
+        {
+          "retrieved_at": "2026-12-20T18:43:15.641664+00:00",
+          "sha256": "40934cbf859dfb88cb8f6527aed39293f1a31163b655711e45f76e6e2fd97603",
+          "url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/lake-county-judicial-officers/"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:49:05.608172+00:00",
+          "sha256": "c446cb5ad09cbcc343624836cf4573975f51835afa03c0893946921b4ce8cba1",
           "url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/lake-county-judicial-officers/"
         }
       ]
@@ -727,13 +767,6 @@
       "contacts": {
         "assistant": [
           {
-            "fact_path": "fields.assistant_name.value",
-            "label": "Name",
-            "lines": [
-              "Kim Dabney"
-            ]
-          },
-          {
             "fact_path": "fields.assistant_contact.value",
             "label": "Email",
             "lines": [
@@ -746,19 +779,23 @@
             "lines": [
               "Kim Dabney"
             ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant name",
+            "lines": [
+              "Kim Dabney"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant contact",
+            "lines": [
+              "kdabney@circuit5.org"
+            ]
           }
         ],
         "office": [
-          {
-            "fact_path": "fields.chambers_address.value",
-            "label": "Address",
-            "lines": [
-              "Lake County Courthouse, Suite 9",
-              "550 West Main Street",
-              "Tavares, FL 32778"
-            ],
-            "type": "address"
-          },
           {
             "fact_path": "fields.chambers_fax.value",
             "label": "Chambers fax",
@@ -791,23 +828,62 @@
           },
           {
             "fact_path": "reviewed_person_details",
+            "label": "County",
+            "lines": [
+              "Lake"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
             "label": "Phone",
             "lines": [
-              "(352) 742-4127"
+              "352-742-4127"
             ]
           },
           {
             "fact_path": "reviewed_person_details",
             "label": "Fax",
             "lines": [
-              "(352) 742-4323"
+              "352-742-4323"
             ]
           },
           {
             "fact_path": "reviewed_person_details",
-            "label": "County",
+            "label": "Assignment",
             "lines": [
-              "Lake"
+              "1/5 Criminal First Appearances, All County Civil, All Municipal and County Ordinances, All Non-Criminal Infractions."
+            ],
+            "type": "note"
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Address",
+            "lines": [
+              "Lake County Judicial Center",
+              "P.O. Box 7800",
+              "550 W. Main Street",
+              "Tavares, FL 32778"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Evidentiary hearing notice url",
+            "lines": [
+              "https://www.circuit5.org/wp-content/uploads/2026/12/notice-of-evidentiary-hearing-by-zoom-pepperman.pdf"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Hearing materials email",
+            "lines": [
+              "JudgePeppermanHearingMaterials@circuit5.org"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Proposed orders email",
+            "lines": [
+              "JudgePeppermanProposedOrders@circuit5.org"
             ]
           },
           {
@@ -838,12 +914,18 @@
           "decision_sha256": "5353f61b53c5a7d6907c94d2c883ef7284e6b9e7ac378a6848535008430cdab5",
           "id": "person-carla-r-pepperman-db3d186ff90f",
           "name": "Carla R. Pepperman"
+        },
+        {
+          "canonical_name": "Carla R. Pepperman",
+          "decision_sha256": "5b97c121881c47354602a5565fd5e2c4186011bcb1c05b3ea4be92548873cb0d",
+          "id": "person-carla-r-pepperman-b7a5c71aed2c",
+          "name": "Carla R. Pepperman"
         }
       ],
       "source_observation": {
-        "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-        "capture_seq": 475406,
-        "recorded_at": "2026-11-17T14:54:17.724168+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
@@ -860,6 +942,16 @@
           "retrieved_at": "2026-11-12T01:01:12.442307+00:00",
           "sha256": "97804ccd141b25013fa819a091e3678cad787c422a49affe01a7d2b65a81eec1",
           "url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/"
+        },
+        {
+          "retrieved_at": "2026-12-20T18:43:13.276285+00:00",
+          "sha256": "5f3bb7b47610168799c7526136913deb5a098a337ff91e478828c17e43d59f97",
+          "url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/carla-pepperman/"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:49:03.149497+00:00",
+          "sha256": "c0fd4937cbecbee067ee01b427c09f735511814251f3cbe654e30eb86a805f30",
+          "url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/carla-pepperman/"
         }
       ]
     },
@@ -2374,20 +2466,91 @@
           "url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/"
         }
       ]
+    },
+    {
+      "assignment": null,
+      "conflicts": [],
+      "contact_notes": [],
+      "contact_status": "source_recorded",
+      "contacts": {
+        "assistant": [
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant name",
+            "lines": [
+              "Michele Skiba"
+            ]
+          }
+        ],
+        "office": [
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Phone",
+            "lines": [
+              "352-253-4523"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Fax",
+            "lines": [
+              "352-253-4523"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Url",
+            "lines": [
+              "https://www.circuit5.org/courts-judges/lake-county/judiciary/christopher-d-small/"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Role",
+            "lines": [
+              "County Judge"
+            ]
+          }
+        ]
+      },
+      "counties": [
+        "Lake"
+      ],
+      "court_ids": [
+        "county_lake"
+      ],
+      "dates": null,
+      "id": "person-christopher-d-small-8f5380d6ce18",
+      "kind": "Judge",
+      "name": "Christopher D. Small",
+      "procedure_url": null,
+      "profile_url": null,
+      "source_observation": {
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
+      },
+      "sources": [
+        {
+          "retrieved_at": "2026-12-01T01:31:25.866537+00:00",
+          "sha256": "a2cad0c4b16aea3e124448a5844aa6d76bc781a82dc38379b37500a7302ce5bc",
+          "url": "https://www.circuit5.org/courts-judges/lake-county/judiciary/"
+        }
+      ]
     }
   ],
   "review": {
-    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Reuse the saved county/court placement and existing directory identity. Preserve established county assignments and absent contacts. Name variants use the saved explicit placement where supplied. Per-mapping verification was not repeated; final directory validation remains required.",
-    "reviewed_at": "2026-11-17T15:02:31.392056+00:00",
-    "reviewed_by": "Saved directory placement under user verification waiver"
+    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Transferred reviewed facts to exact stable identities; untouched fields and county assignments are preserved.",
+    "reviewed_at": "2026-12-31T16:29:30.996586+00:00",
+    "reviewed_by": "Code projection of reviewed personnel facts"
   },
   "review_status": "reviewed",
   "schema_version": 1,
   "stream": "manual_research:weekly-seven:10482dcc31f6",
   "through_capture": {
-    "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-    "recorded_at": "2026-11-17T14:54:17.724168+00:00",
+    "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+    "recorded_at": "2026-12-31T16:26:04.440055+00:00",
     "research_status": "ready_for_review",
-    "seq": 475406
+    "seq": 668905
   }
 }

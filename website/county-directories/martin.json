@@ -1,5 +1,5 @@
 {
-  "content_sha256": "277df4d29a4bcaf993bba0f5c33b35af40e913b5bb6fd02ec186d4ac35639a96",
+  "content_sha256": "d9b3e4b30df2f20c3793e8a64764ab9801004f991f22b37cfb6febce37123db3",
   "county": "Martin",
   "courts": [
     {
@@ -1243,13 +1243,6 @@
       "contacts": {
         "assistant": [
           {
-            "fact_path": "contact.assistant_name",
-            "label": "Name",
-            "lines": [
-              "Lori Mort"
-            ]
-          },
-          {
             "fact_path": "contact.assistant_phone",
             "href": "tel:7722885570",
             "label": "Shared office phone",
@@ -1264,26 +1257,23 @@
             "lines": [
               "MortL@circuit19.org"
             ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant name",
+            "lines": [
+              "Lori Mort"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant contact",
+            "lines": [
+              "MortL@circuit19.org"
+            ]
           }
         ],
         "office": [
-          {
-            "fact_path": "contact.office_address",
-            "label": "Address",
-            "lines": [
-              "Suite A364",
-              "100 S.E. Ocean Boulevard",
-              "Stuart, FL 34994"
-            ],
-            "type": "address"
-          },
-          {
-            "fact_path": "contact.courtroom",
-            "label": "Courtroom",
-            "lines": [
-              "A3-3"
-            ]
-          },
           {
             "fact_path": "contact.contact_note",
             "label": "Contact scope",
@@ -1299,6 +1289,41 @@
               "Fax not published in reviewed profile/roster."
             ],
             "type": "note"
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Address",
+            "lines": [
+              "100 S.E. Ocean Blvd., Suite A364, Stuart, FL 34994"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Phone",
+            "lines": [
+              "(772) 288-5570"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "County",
+            "lines": [
+              "Martin"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Courtroom",
+            "lines": [
+              "A3-3 (A1-5 Starting January 2027)"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Role",
+            "lines": [
+              "Circuit Judge"
+            ]
           }
         ]
       },
@@ -1311,13 +1336,28 @@
       "dates": null,
       "id": "martin-michael-mcnicholas",
       "kind": "Judge",
+      "legacy_person_id": "person-michael-j-mcnicholas-64d848584e92",
       "name": "Michael J. McNicholas",
       "procedure_url": "https://www.circuit19.org/judges/judge-michael-j-mcnicholas/",
       "profile_url": "https://www.circuit19.org/judges/judge-michael-j-mcnicholas/",
+      "reviewed_aliases": [
+        {
+          "canonical_name": "Michael J. McNicholas",
+          "decision_sha256": "ad1f680dd9a0f6bef9da5f81d52722dc232cabbeb94baeac0b6fed645c82257c",
+          "id": "person-michael-j-mcnicholas-64d848584e92",
+          "name": "Michael J. McNicholas"
+        },
+        {
+          "canonical_name": "Michael J. McNicholas",
+          "decision_sha256": "6d5e25bc3b1272eb2de9674bcdd0432f957c034caa906b1f0bbc7e6c07901b12",
+          "id": "person-michael-j-mcnicholas-95cb0b0e09ff",
+          "name": "Michael J. McNicholas"
+        }
+      ],
       "source_observation": {
-        "capture_id": "64223971620dc67a67aa44c31e2d46684556a37692428d0c18e926e923ea9a82",
-        "capture_seq": 7905,
-        "recorded_at": "2026-10-21T02:00:13.173505+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
@@ -1329,6 +1369,26 @@
           "retrieved_at": "2026-10-19T16:11:46.191Z",
           "sha256": "5e3ee528ebe1ceab9ba53f74b75c0ac5b18194687ea4cdfab21e97f4bcc1d4e7",
           "url": "https://www.circuit19.org/wp-content/uploads/2026/01/2026-03-Amended.pdf"
+        },
+        {
+          "retrieved_at": "2026-12-20T18:42:56.442799+00:00",
+          "sha256": "23c4e1336c3c98d50086bc28a08475d15841af7e8eb54b243e6fba8ed62d563d",
+          "url": "https://www.circuit19.org/judges/judge-michael-j-mcnicholas/"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:48:48.524231+00:00",
+          "sha256": "97bb1e346afa67d311f59c0250d80a2940a183eed77cf48c98d3aae92098a7f3",
+          "url": "https://www.circuit19.org/judges/judge-michael-j-mcnicholas/"
+        },
+        {
+          "retrieved_at": "2026-12-20T18:42:48.379424+00:00",
+          "sha256": "310fb2883bce863c8978e39d03d8935b7327a1461891298681515f819421f1b5",
+          "url": "https://www.circuit19.org/judges/?_location=martin-county"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:48:43.027457+00:00",
+          "sha256": "a0babcee5eb0e43168496d0fe0271e99e6ff2eb12927751cb6f9455fe3e5011e",
+          "url": "https://www.circuit19.org/judges/?_location=martin-county"
         }
       ]
     },
@@ -1985,17 +2045,17 @@
     }
   ],
   "review": {
-    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Code reconciled the exact reviewed name and official URL to the existing identity bound in this task; untouched fields and county assignments are preserved. Per-mapping verification was not repeated; final assembled directory checks remain required.",
-    "reviewed_at": "2026-11-17T15:00:35.454814+00:00",
-    "reviewed_by": "Saved reviewed-data projection under user mapping-verification waiver"
+    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Official Nineteenth Circuit roster explicitly identifies Judge Michael J. McNicholas, Circuit Judge, Martin County, Lori Mort and the same phone/email, matching the existing Martin identity. E1 corrects E2 courtroom transition year from January 2026 to January 2027: A3-3 (A1-5 Starting January 2027). Preserve that as expressly stated roster transition, not an exact day or substantive assignment change; retain dated domestic-relations order separately. Code owns contact projection.",
+    "reviewed_at": "2026-12-31T16:29:38.104324+00:00",
+    "reviewed_by": "Model identity unavailable"
   },
   "review_status": "reviewed",
   "schema_version": 1,
   "stream": "manual_research:weekly-seven:10482dcc31f6",
   "through_capture": {
-    "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-    "recorded_at": "2026-11-17T14:54:17.724168+00:00",
+    "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+    "recorded_at": "2026-12-31T16:26:04.440055+00:00",
     "research_status": "ready_for_review",
-    "seq": 475406
+    "seq": 668905
   }
 }

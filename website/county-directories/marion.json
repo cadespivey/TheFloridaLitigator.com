@@ -1,5 +1,5 @@
 {
-  "content_sha256": "4b9c1a84615132f2683aa389a3d67fb107bb36c21160eae1538c79b88b382376",
+  "content_sha256": "23dd8d521f1ccb28e79f187db47866fa74c5586de27e3084507edaf6cf8c81a7",
   "county": "Marion",
   "courts": [
     {
@@ -205,17 +205,17 @@
       "contacts": {
         "assistant": [
           {
-            "fact_path": "fields.assistant_name.value",
-            "label": "Name",
-            "lines": [
-              "Maria Berrios"
-            ]
-          },
-          {
             "fact_path": "fields.assistant_contact.value",
             "label": "Email",
             "lines": [
               "mberrios@circuit5.org"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant name",
+            "lines": [
+              "Dora Salter"
             ]
           }
         ],
@@ -225,6 +225,29 @@
             "label": "Chambers fax",
             "lines": [
               "352-401-7881"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Address",
+            "lines": [
+              "Marion County Judicial Center",
+              "110 N.W. 1st Avenue",
+              "Ocala, FL 34475"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Phone",
+            "lines": [
+              "(352) 401-6785"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Fax",
+            "lines": [
+              "(352) 401-7881"
             ]
           },
           {
@@ -239,29 +262,6 @@
             "label": "Role",
             "lines": [
               "Circuit Judge"
-            ]
-          },
-          {
-            "fact_path": "reviewed_person_details",
-            "label": "Phone",
-            "lines": [
-              "352-401-6785"
-            ]
-          },
-          {
-            "fact_path": "reviewed_person_details",
-            "label": "Fax",
-            "lines": [
-              "352-401-7881"
-            ]
-          },
-          {
-            "fact_path": "reviewed_person_details",
-            "label": "Address",
-            "lines": [
-              "Marion County Judicial Center",
-              "110 N.W. 1st Avenue",
-              "Ocala, FL 34475"
             ]
           }
         ]
@@ -294,9 +294,9 @@
         }
       ],
       "source_observation": {
-        "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-        "capture_seq": 475406,
-        "recorded_at": "2026-11-17T14:54:17.724168+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
@@ -323,6 +323,11 @@
           "retrieved_at": "2026-11-12T01:01:35.421746+00:00",
           "sha256": "2488c075439dda6b503678f73e1dd44a32a9ee6dab8601520a73171ce1a1a831",
           "url": "https://www.circuit5.org/courts-judges/marion-county/judiciary/ann-melinda-craggs/"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:49:06.159370+00:00",
+          "sha256": "16cac74c18c9db9bb29fb5cd54b31aafa0ca0abb73723b3428eda65cedf1bc58",
+          "url": "https://www.circuit5.org/courts-judges/marion-county/judiciary/"
         }
       ]
     },
@@ -2586,9 +2591,9 @@
         }
       ],
       "source_observation": {
-        "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-        "capture_seq": 475406,
-        "recorded_at": "2026-11-17T14:54:17.724168+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
@@ -2823,20 +2828,91 @@
           "url": "https://www.circuit5.org/courts-judges/marion-county/judiciary/"
         }
       ]
+    },
+    {
+      "assignment": null,
+      "conflicts": [],
+      "contact_notes": [],
+      "contact_status": "source_recorded",
+      "contacts": {
+        "assistant": [
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant name",
+            "lines": [
+              "Eryne Reyna"
+            ]
+          }
+        ],
+        "office": [
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Phone",
+            "lines": [
+              "352-401-8147"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Fax",
+            "lines": [
+              "352-401-6781"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Url",
+            "lines": [
+              "https://www.circuit5.org/courts-judges/marion-county/judiciary/m-adam-smith-jr/"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Role",
+            "lines": [
+              "County Judge"
+            ]
+          }
+        ]
+      },
+      "counties": [
+        "Marion"
+      ],
+      "court_ids": [
+        "county_marion"
+      ],
+      "dates": null,
+      "id": "person-m-adam-smith-jr-68f4df36efa6",
+      "kind": "Judge",
+      "name": "M. Adam Smith, Jr.",
+      "procedure_url": null,
+      "profile_url": null,
+      "source_observation": {
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
+      },
+      "sources": [
+        {
+          "retrieved_at": "2026-12-01T01:31:34.328742+00:00",
+          "sha256": "27bd8d80e254548a47ea77dd7cdc4aae09911b31faf98dfbe987189da462b6e2",
+          "url": "https://www.circuit5.org/courts-judges/marion-county/judiciary/"
+        }
+      ]
     }
   ],
   "review": {
-    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Reuse the saved county/court placement and existing directory identity. Preserve established county assignments and absent contacts. Name variants use the saved explicit placement where supplied. Per-mapping verification was not repeated; final directory validation remains required.",
-    "reviewed_at": "2026-11-17T15:02:31.927095+00:00",
-    "reviewed_by": "Saved directory placement under user verification waiver"
+    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Transferred reviewed facts to exact stable identities; untouched fields and county assignments are preserved.",
+    "reviewed_at": "2026-12-31T16:29:40.801989+00:00",
+    "reviewed_by": "Code projection of reviewed personnel facts"
   },
   "review_status": "reviewed",
   "schema_version": 1,
   "stream": "manual_research:weekly-seven:10482dcc31f6",
   "through_capture": {
-    "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-    "recorded_at": "2026-11-17T14:54:17.724168+00:00",
+    "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+    "recorded_at": "2026-12-31T16:26:04.440055+00:00",
     "research_status": "ready_for_review",
-    "seq": 475406
+    "seq": 668905
   }
 }

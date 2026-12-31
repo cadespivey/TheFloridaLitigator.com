@@ -1,5 +1,5 @@
 {
-  "content_sha256": "051308d82c8fce79675fba4d9dd6a97492e21b34644ee2d32c2c27bfb7ed7fd7",
+  "content_sha256": "3dffa0db9b9e5f823a84b076f903d5892539e4e05dfcc0783cdbd896749d37fc",
   "county": "Sumter",
   "courts": [
     {
@@ -577,13 +577,6 @@
       "contacts": {
         "assistant": [
           {
-            "fact_path": "contact.assistant_name",
-            "label": "Name",
-            "lines": [
-              "Paula Barto"
-            ]
-          },
-          {
             "fact_path": "contact.assistant_phone",
             "href": "tel:3525696960",
             "label": "Shared office phone",
@@ -608,9 +601,16 @@
           },
           {
             "fact_path": "reviewed_person_details",
+            "label": "Assistant name",
+            "lines": [
+              "Paula Barto"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
             "label": "Assistant contact",
             "lines": [
-              "LawsonL@circuit5.org"
+              "PBarto@circuit5.org"
             ]
           }
         ],
@@ -699,9 +699,9 @@
         }
       ],
       "source_observation": {
-        "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-        "capture_seq": 475406,
-        "recorded_at": "2026-11-17T14:54:17.724168+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
@@ -738,6 +738,11 @@
           "retrieved_at": "2026-11-12T01:02:04.705262+00:00",
           "sha256": "f3c6d293870d308532a2072b0568395f73a6dddf9190590f152aaa5da09792c9",
           "url": "https://www.circuit5.org/courts-judges/sumter-county/judiciary/erin-daly/"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:49:12.496818+00:00",
+          "sha256": "a96e4c2da0de8730dea8f67f49976a83176bed48cd49b998e05fc68f866bb0f2",
+          "url": "https://www.circuit5.org/courts-judges/sumter-county/judiciary/erin-daly/"
         }
       ]
     },
@@ -748,13 +753,6 @@
       "contact_status": "source_recorded",
       "contacts": {
         "assistant": [
-          {
-            "fact_path": "contact.assistant_name",
-            "label": "Name",
-            "lines": [
-              "Jennifer Grubb"
-            ]
-          },
           {
             "fact_path": "contact.assistant_phone",
             "href": "tel:3525696937",
@@ -775,7 +773,14 @@
             "fact_path": "reviewed_person_details",
             "label": "Assistant contact",
             "lines": [
-              "jgrubb@circuit5.org"
+              "sbuell@circuit5.org"
+            ]
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Assistant name",
+            "lines": [
+              "Sara Buell"
             ]
           }
         ],
@@ -795,6 +800,13 @@
               "No personal judicial email or distinct assistant-only telephone established."
             ],
             "type": "note"
+          },
+          {
+            "fact_path": "reviewed_person_details",
+            "label": "Family hearing request email",
+            "lines": [
+              "sbuell@circuit5.org"
+            ]
           },
           {
             "fact_path": "reviewed_person_details",
@@ -863,9 +875,9 @@
         }
       ],
       "source_observation": {
-        "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-        "capture_seq": 475406,
-        "recorded_at": "2026-11-17T14:54:17.724168+00:00"
+        "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+        "capture_seq": 668905,
+        "recorded_at": "2026-12-31T16:26:04.440055+00:00"
       },
       "sources": [
         {
@@ -886,6 +898,21 @@
         {
           "retrieved_at": "2026-11-12T01:02:01.296950+00:00",
           "sha256": "b35861e8c7c69d9cd6369ed54e60542092569cc596c39a1e685b1c81e3f0d364",
+          "url": "https://www.circuit5.org/courts-judges/sumter-county/judiciary/"
+        },
+        {
+          "retrieved_at": "2026-12-20T18:43:23.584823+00:00",
+          "sha256": "f18ef500d12f030a4ea916a8706dc749ee481ad08a8a6e7181b96acf51c1f192",
+          "url": "https://www.circuit5.org/courts-judges/sumter-county/judiciary/mary-p-hatcher/"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:49:12.687897+00:00",
+          "sha256": "79158dd9e84fa2c7eb73689a74db21641cd9f23c12460ed0e80f4342323ecec0",
+          "url": "https://www.circuit5.org/courts-judges/sumter-county/judiciary/mary-p-hatcher/"
+        },
+        {
+          "retrieved_at": "2026-12-15T06:49:12.057131+00:00",
+          "sha256": "eceb8d847ac528ae92ff3b3164fce0fa4b351cc23ebe03bc1373306a2b534886",
           "url": "https://www.circuit5.org/courts-judges/sumter-county/judiciary/"
         }
       ]
@@ -1297,17 +1324,17 @@
     }
   ],
   "review": {
-    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Reuse the saved county/court placement and existing directory identity. Preserve established county assignments and absent contacts. Name variants use the saved explicit placement where supplied. Per-mapping verification was not repeated; final directory validation remains required.",
-    "reviewed_at": "2026-11-17T15:02:31.490998+00:00",
-    "reviewed_by": "Saved directory placement under user verification waiver"
+    "attestation": "Explicit person-by-person review receipts and source-bound projections retained in workflow audit. Transferred reviewed facts to exact stable identities; untouched fields and county assignments are preserved.",
+    "reviewed_at": "2026-12-31T16:29:37.712644+00:00",
+    "reviewed_by": "Code projection of reviewed personnel facts"
   },
   "review_status": "reviewed",
   "schema_version": 1,
   "stream": "manual_research:weekly-seven:10482dcc31f6",
   "through_capture": {
-    "capture_id": "caabe04398013112fa25e359ad1e50a04ef38b9b68caa4d04d4a3a9adb0dad35",
-    "recorded_at": "2026-11-17T14:54:17.724168+00:00",
+    "capture_id": "59a0b768ceaa9ea61680e734de7d0c810f12148009215e5b754b67611e15530a",
+    "recorded_at": "2026-12-31T16:26:04.440055+00:00",
     "research_status": "ready_for_review",
-    "seq": 475406
+    "seq": 668905
   }
 }
